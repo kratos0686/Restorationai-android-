@@ -6,9 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.restorationai.android.BuildConfig
 import com.restorationai.android.data.*
 import kotlinx.coroutines.Job
+import com.restorationai.android.report.ReportPdfExporter
+import com.restorationai.android.report.ReportPdfInput
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -47,6 +50,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _generatedReport = MutableStateFlow<String?>(null)
     val generatedReport: StateFlow<String?> = _generatedReport.asStateFlow()
+
+    // Which generator produced generatedReport: "narrative", "compliance" or "billing".
+    private val _generatedReportKind = MutableStateFlow("narrative")
+    val generatedReportKind: StateFlow<String> = _generatedReportKind.asStateFlow()
+
+    // PDF export state
+    private val _isExportingPdf = MutableStateFlow(false)
+    val isExportingPdf: StateFlow<Boolean> = _isExportingPdf.asStateFlow()
 
     // Collectors for the currently selected project. Cancelled whenever another
     // project is selected so an old job's data can't overwrite the new one.
@@ -304,6 +315,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isGeneratingNarrative.value = true
             _generatedReport.value = null
+            _generatedReportKind.value = promptChoice
             
             // Build summary context
             val builder = StringBuilder()
@@ -326,5 +338,51 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _generatedReport.value = response
             _isGeneratingNarrative.value = false
         }
+    }
+
+    // ==========================================
+    // Report PDF export
+    // ==========================================
+
+    /**
+     * Writes a PDF of [reportBody] plus the active job's details, readings and rooms, then calls
+     * [onResult] on the main thread with the file (or null if writing failed).
+     * Pass jobScoped = false for portfolio-wide reports (Analytics) that are not about one job.
+     */
+    fun exportReportPdf(
+        reportKind: String,
+        reportBody: String,
+        jobScoped: Boolean = true,
+        onResult: (File?) -> Unit
+    ) {
+        if (_isExportingPdf.value) return
+        val project = if (jobScoped) _activeProject.value else null
+        val input = ReportPdfInput(
+            project = project,
+            reportKind = reportKind,
+            reportTitle = reportTitleFor(reportKind),
+            reportBody = reportBody,
+            readings = if (project != null) _readingsList.value.filter { it.projectId == project.id } else emptyList(),
+            rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList()
+        )
+        viewModelScope.launch {
+            _isExportingPdf.value = true
+            val file = try {
+                ReportPdfExporter.export(getApplication(), input)
+            } catch (e: Exception) {
+                android.util.Log.e("AppViewModel", "PDF export failed", e)
+                null
+            }
+            _isExportingPdf.value = false
+            onResult(file)
+        }
+    }
+
+    private fun reportTitleFor(kind: String): String = when (kind) {
+        "narrative" -> "Daily Drying Narrative"
+        "compliance" -> "IICRC S500 Compliance Checklist"
+        "billing" -> "Billing Line Items"
+        "analytics" -> "S500 Operational Audit"
+        else -> "Restoration Field Report"
     }
 }
