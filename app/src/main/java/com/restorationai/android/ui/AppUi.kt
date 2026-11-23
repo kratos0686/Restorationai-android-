@@ -1,4 +1,4 @@
-package com.example.ui
+package com.restorationai.android.ui
 
 import android.widget.Toast
 import androidx.compose.animation.*
@@ -36,14 +36,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.AgentLogEntity
-import com.example.data.EventLogEntity
-import com.example.data.ProjectEntity
-import com.example.data.Psychrometrics
-import com.example.data.ReadingEntity
-import com.example.data.RoomEntity
-import com.example.data.ServiceAgentEntity
-import com.example.ui.theme.*
+import com.restorationai.android.data.AgentLogEntity
+import com.restorationai.android.data.EventLogEntity
+import com.restorationai.android.data.ProjectEntity
+import com.restorationai.android.data.Psychrometrics
+import com.restorationai.android.data.ReadingEntity
+import com.restorationai.android.data.RoomEntity
+import com.restorationai.android.data.ServiceAgentEntity
+import com.restorationai.android.ui.theme.*
 import kotlinx.coroutines.launch
 
 // ==========================================================

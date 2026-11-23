@@ -1,4 +1,4 @@
-package com.example.ui
+package com.restorationai.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,8 +23,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.foundation.BorderStroke
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.ProjectEntity
-import com.example.ui.theme.*
+import com.restorationai.android.data.ProjectEntity
+import com.restorationai.android.ui.theme.*
 
 @Composable
 fun RestorationJobsScreen(viewModel: AppViewModel) {

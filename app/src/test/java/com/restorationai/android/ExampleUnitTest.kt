@@ -1,4 +1,4 @@
-package com.example
+package com.restorationai.android
 
 import org.junit.Assert.*
 import org.junit.Test

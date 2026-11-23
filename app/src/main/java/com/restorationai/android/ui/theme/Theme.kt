@@ -1,4 +1,4 @@
-package com.example.ui.theme
+package com.restorationai.android.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -25,7 +25,7 @@ private val CyberSlateColorScheme = darkColorScheme(
 )
 
 @Composable
-fun MyApplicationTheme(
+fun RestorationAiTheme(
     darkTheme: Boolean = true, // Force standard dark theme for advanced operational telemetry HUD
     dynamicColor: Boolean = false, // Disable dynamic pastels to preserve the high-impact cybernetic color scheme
     content: @Composable () -> Unit,
