@@ -43,6 +43,7 @@ import com.example.data.Psychrometrics
 import com.example.data.ReadingEntity
 import com.example.data.RoomEntity
 import com.example.data.ServiceAgentEntity
+import com.example.report.ReportPdfExporter
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -1879,9 +1880,23 @@ fun GeminiAIPortalScreen(viewModel: AppViewModel) {
     val activeProject by viewModel.activeProject.collectAsStateWithLifecycle()
     val isGenerating by viewModel.isGeneratingNarrative.collectAsStateWithLifecycle()
     val report by viewModel.generatedReport.collectAsStateWithLifecycle()
+    val reportKind by viewModel.generatedReportKind.collectAsStateWithLifecycle()
+    val isExportingPdf by viewModel.isExportingPdf.collectAsStateWithLifecycle()
 
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+
+    val exportAndShare: () -> Unit = {
+        report?.let { body ->
+            viewModel.exportReportPdf(reportKind = reportKind, reportBody = body) { file ->
+                if (file == null) {
+                    Toast.makeText(context, "Could not create the PDF.", Toast.LENGTH_LONG).show()
+                } else if (!ReportPdfExporter.share(context, file, "${activeProject?.name ?: "Restoration"} report")) {
+                    Toast.makeText(context, "PDF saved, but no app on this device can share it.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -2002,6 +2017,9 @@ fun GeminiAIPortalScreen(viewModel: AppViewModel) {
                         }) {
                             Icon(imageVector = Icons.Default.ContentCopy, contentDescription = "Copy Report", tint = CyanAccent)
                         }
+                        IconButton(onClick = exportAndShare, enabled = !isExportingPdf) {
+                            Icon(imageVector = Icons.Default.Share, contentDescription = "Share report as PDF", tint = CyanAccent)
+                        }
                     }
                 }
             }
@@ -2038,6 +2056,28 @@ fun GeminiAIPortalScreen(viewModel: AppViewModel) {
                         color = SlateTextPrimary,
                         lineHeight = 18.sp
                     )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Button(
+                    onClick = exportAndShare,
+                    enabled = !isExportingPdf,
+                    colors = ButtonDefaults.buttonColors(containerColor = ElectricAmber, contentColor = Color.Black),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("export_report_pdf")
+                ) {
+                    if (isExportingPdf) {
+                        CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("BUILDING PDF...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("EXPORT & SHARE PDF", fontWeight = FontWeight.Bold)
+                    }
                 }
             } else {
                 Column(

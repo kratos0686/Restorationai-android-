@@ -18,12 +18,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.widget.Toast
 import com.example.data.*
+import com.example.report.ReportPdfExporter
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
@@ -679,30 +682,40 @@ fun AnalyticsScreen(viewModel: AppViewModel) {
                             
                             Spacer(modifier = Modifier.height(16.dp))
                             
-                            var isExporting by remember { mutableStateOf(false) }
-                            
+                            val isExporting by viewModel.isExportingPdf.collectAsState()
+                            val context = LocalContext.current
+
                             Button(
                                 onClick = {
-                                    scope.launch {
-                                        isExporting = true
-                                        delay(1500)
-                                        isExporting = false
+                                    aiReportText?.let { body ->
+                                        viewModel.exportReportPdf(
+                                            reportKind = "analytics",
+                                            reportBody = body,
+                                            jobScoped = false
+                                        ) { file ->
+                                            if (file == null) {
+                                                Toast.makeText(context, "Could not create the PDF.", Toast.LENGTH_LONG).show()
+                                            } else if (!ReportPdfExporter.share(context, file, "S500 operational audit")) {
+                                                Toast.makeText(context, "PDF saved, but no app on this device can share it.", Toast.LENGTH_LONG).show()
+                                            }
+                                        }
                                     }
                                 },
+                                enabled = !isExporting,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isExporting) CyberTeal else ElectricAmber,
+                                    containerColor = ElectricAmber,
                                     contentColor = Color.Black
                                 ),
                                 modifier = Modifier.fillMaxWidth().height(48.dp)
                             ) {
                                 if (isExporting) {
-                                    Icon(Icons.Default.Check, contentDescription = null)
+                                    CircularProgressIndicator(color = Color.Black, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("OFFICIAL S500 PDF EXPORTED TO DEVICE", fontWeight = FontWeight.Bold)
+                                    Text("BUILDING PDF...", fontWeight = FontWeight.Bold)
                                 } else {
                                     Icon(Icons.Default.PictureAsPdf, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("GENERATE INSURANCE-READY PDF", fontWeight = FontWeight.Bold)
+                                    Text("EXPORT & SHARE PDF", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
