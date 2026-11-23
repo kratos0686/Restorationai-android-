@@ -1,7 +1,7 @@
-package com.example.data
+package com.restorationai.android.data
 
 import android.util.Log
-import com.example.BuildConfig
+import com.restorationai.android.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -24,7 +24,9 @@ object GeminiClient {
         .build()
 
     /**
-     * Checks if a valid API key is present.
+     * Checks if a valid API key is present. Only debug builds carry a key (from the
+     * developer's local .env); release builds always use the offline fallback until
+     * Gemini calls are routed through a backend.
      */
     fun hasValidKey(): Boolean {
         val key = BuildConfig.GEMINI_API_KEY
@@ -48,7 +50,8 @@ object GeminiClient {
         }
 
         val apiKey = BuildConfig.GEMINI_API_KEY
-        val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_NAME:generateContent?key=$apiKey"
+        // Key goes in a header, not the URL, so it doesn't end up in proxy/server logs.
+        val baseUrl = "https://generativelanguage.googleapis.com/v1beta/models/$MODEL_NAME:generateContent"
 
         val promptText = when (promptChoice) {
             "narrative" -> """
@@ -132,6 +135,7 @@ object GeminiClient {
             val requestBody = rootJson.toString().toRequestBody("application/json".toMediaType())
             val request = Request.Builder()
                 .url(baseUrl)
+                .header("x-goog-api-key", apiKey)
                 .post(requestBody)
                 .build()
 

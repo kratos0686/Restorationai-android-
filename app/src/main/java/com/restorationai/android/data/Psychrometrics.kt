@@ -1,4 +1,4 @@
-package com.example.data
+package com.restorationai.android.data
 
 import kotlin.math.exp
 import kotlin.math.ln

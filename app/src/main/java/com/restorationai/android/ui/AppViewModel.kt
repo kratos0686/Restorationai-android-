@@ -1,9 +1,11 @@
-package com.example.ui
+package com.restorationai.android.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.*
+import com.restorationai.android.BuildConfig
+import com.restorationai.android.data.*
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -46,11 +48,17 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _generatedReport = MutableStateFlow<String?>(null)
     val generatedReport: StateFlow<String?> = _generatedReport.asStateFlow()
 
+    // Collectors for the currently selected project. Cancelled whenever another
+    // project is selected so an old job's data can't overwrite the new one.
+    private var projectCollectors: List<Job> = emptyList()
+
     init {
         viewModelScope.launch {
-            // Seed database at startup
-            repository.seedMockDatabaseIfEmpty()
-            
+            // Demo data only in demo builds (debug by default; see DEMO_MODE in app/build.gradle.kts)
+            if (BuildConfig.DEMO_MODE) {
+                repository.seedMockDatabaseIfEmpty()
+            }
+
             // Auto select the first project
             projectsList.collect { list ->
                 if (_activeProject.value == null && list.isNotEmpty()) {
@@ -59,8 +67,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // Start background simulation agent loop to simulate live water and telemetry sensor sweeps
-        viewModelScope.launch {
+        // Background simulation loop writing fake agent telemetry. Demo builds only.
+        if (BuildConfig.DEMO_MODE) viewModelScope.launch {
             while (true) {
                 delay(3000) // update an agent status every 3 seconds if active
                 try {
@@ -73,30 +81,44 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearActiveProject() {
+        cancelProjectCollectors()
+        _readingsList.value = emptyList()
+        _roomsList.value = emptyList()
         _activeProject.value = null
         _selectedRoom.value = null
         _generatedReport.value = null
     }
 
     fun selectProject(project: ProjectEntity) {
+        cancelProjectCollectors()
         _activeProject.value = project
         _selectedRoom.value = null
         _generatedReport.value = null
+        // Clear the previous job's data right away so it never shows under the new job
+        _readingsList.value = emptyList()
+        _roomsList.value = emptyList()
 
         // Collect readings and rooms for this project
-        viewModelScope.launch {
-            repository.getReadingsForProject(project.id).collect {
-                _readingsList.value = it
-            }
-        }
-        viewModelScope.launch {
-            repository.getRoomsForProject(project.id).collect { rooms ->
-                _roomsList.value = rooms
-                if (_selectedRoom.value == null && rooms.isNotEmpty()) {
-                    _selectedRoom.value = rooms.first()
+        projectCollectors = listOf(
+            viewModelScope.launch {
+                repository.getReadingsForProject(project.id).collect {
+                    _readingsList.value = it
+                }
+            },
+            viewModelScope.launch {
+                repository.getRoomsForProject(project.id).collect { rooms ->
+                    _roomsList.value = rooms
+                    if (_selectedRoom.value == null && rooms.isNotEmpty()) {
+                        _selectedRoom.value = rooms.first()
+                    }
                 }
             }
-        }
+        )
+    }
+
+    private fun cancelProjectCollectors() {
+        projectCollectors.forEach { it.cancel() }
+        projectCollectors = emptyList()
     }
 
     // ==========================================

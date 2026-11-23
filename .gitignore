@@ -16,3 +16,11 @@
 local.properties
 .env
 debug.keystore
+
+# Build outputs and signing material must never be committed
+.build-outputs/
+*.apk
+*.aab
+*.jks
+*.keystore
+*.keystore.base64

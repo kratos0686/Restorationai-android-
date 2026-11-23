@@ -3,15 +3,31 @@ plugins {
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.roborazzi)
-  alias(libs.plugins.secrets)
 }
 
+// Local-only settings. `.env` is gitignored; `.env.example` documents the keys.
+val localEnv: Map<String, String> =
+  listOf(".env.example", ".env")
+    .map { rootProject.file(it) }
+    .filter { it.exists() }
+    .flatMap { file ->
+      file.readLines()
+        .map { it.trim() }
+        .filter { it.isNotEmpty() && !it.startsWith("#") && it.contains("=") }
+        .map { it.substringBefore("=").trim() to it.substringAfter("=").trim().trim('"') }
+    }
+    .toMap() // later files (.env) override earlier ones (.env.example)
+
+// Demo data (seeded jobs + the fake 3 s telemetry loop). On for debug builds, off for release.
+// Override either way with -PdemoMode=true|false.
+val demoModeOverride: String? = providers.gradleProperty("demoMode").orNull
+
 android {
-  namespace = "com.example"
+  namespace = "com.restorationai.android"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.restorationai.kxpwy"
+    applicationId = "com.restorationai.android"
     minSdk = 24
     targetSdk = 36
     versionCode = 1
@@ -20,19 +36,17 @@ android {
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
+  // Release signing only when a keystore is supplied through the environment (e.g. CI).
+  // Debug builds use the standard Android debug key from ~/.android/debug.keystore.
+  val releaseKeystorePath: String? = System.getenv("KEYSTORE_PATH")
   signingConfigs {
-    create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
-      storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
-    }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
+    if (releaseKeystorePath != null) {
+      create("release") {
+        storeFile = file(releaseKeystorePath)
+        storePassword = System.getenv("STORE_PASSWORD")
+        keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
+        keyPassword = System.getenv("KEY_PASSWORD")
+      }
     }
   }
 
@@ -41,10 +55,19 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      if (releaseKeystorePath != null) {
+        signingConfig = signingConfigs.getByName("release")
+      }
+      // Never ship the Gemini key inside a release APK. Release builds use the offline
+      // report generator until Gemini calls go through a backend (or Firebase AI Logic).
+      buildConfigField("String", "GEMINI_API_KEY", "\"\"")
+      buildConfigField("boolean", "DEMO_MODE", (demoModeOverride ?: "false").toBoolean().toString())
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Developer key from your local .env, for debug builds on your own device only.
+      val devKey = localEnv["GEMINI_API_KEY"].orEmpty()
+      buildConfigField("String", "GEMINI_API_KEY", "\"$devKey\"")
+      buildConfigField("boolean", "DEMO_MODE", (demoModeOverride ?: "true").toBoolean().toString())
     }
   }
   compileOptions {
@@ -56,13 +79,6 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
-}
-
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
 }
 
 // Some unused dependencies are commented out below instead of being removed.

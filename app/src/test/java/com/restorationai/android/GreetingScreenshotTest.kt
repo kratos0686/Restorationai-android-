@@ -1,8 +1,8 @@
-package com.example
+package com.restorationai.android
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
-import com.example.ui.theme.MyApplicationTheme
+import com.restorationai.android.ui.theme.RestorationAiTheme
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
@@ -21,7 +21,7 @@ class GreetingScreenshotTest {
 
   @Test
   fun greeting_screenshot() {
-    composeTestRule.setContent { MyApplicationTheme { com.example.ui.HardwarePairingScreen() } }
+    composeTestRule.setContent { RestorationAiTheme { com.restorationai.android.ui.HardwarePairingScreen() } }
 
     composeTestRule.onRoot().captureRoboImage(filePath = "src/test/screenshots/hardware_pairing.png")
   }

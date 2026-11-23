@@ -1,4 +1,4 @@
-package com.example
+package com.restorationai.android
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -9,9 +9,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
-import com.example.ui.AppViewModel
-import com.example.ui.RestorationAppMainView
-import com.example.ui.theme.MyApplicationTheme
+import com.restorationai.android.ui.AppViewModel
+import com.restorationai.android.ui.RestorationAppMainView
+import com.restorationai.android.ui.theme.RestorationAiTheme
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
@@ -20,7 +20,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            MyApplicationTheme {
+            RestorationAiTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
