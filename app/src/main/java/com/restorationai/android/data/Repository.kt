@@ -2,6 +2,7 @@ package com.restorationai.android.data
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,7 @@ class RestorationRepository(private val db: AppDatabase) {
     private val roomDao = db.roomDao()
     private val agentDao = db.agentDao()
     private val eventDao = db.eventDao()
+    private val jobDao = db.jobDetailDao()
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
     val allAgents: Flow<List<ServiceAgentEntity>> = agentDao.getAllAgentsFlow()
@@ -30,6 +32,12 @@ class RestorationRepository(private val db: AppDatabase) {
         roomDao.getRoomsForProject(projectId)
 
     suspend fun getProjectById(id: Long): ProjectEntity? = projectDao.getProjectById(id)
+
+    fun getLevelsForProject(projectId: Long): Flow<List<LevelEntity>> = jobDao.getLevelsForProject(projectId)
+    fun getMoisturePointsForProject(projectId: Long): Flow<List<MoisturePointEntity>> = jobDao.getMoisturePointsForProject(projectId)
+    fun getEquipmentForProject(projectId: Long): Flow<List<EquipmentEntity>> = jobDao.getEquipmentForProject(projectId)
+    fun getTasksForProject(projectId: Long): Flow<List<TaskEntity>> = jobDao.getTasksForProject(projectId)
+    fun getNotesForProject(projectId: Long): Flow<List<JobNoteEntity>> = jobDao.getNotesForProject(projectId)
 
     /**
      * Seeds realistic restoration jobs and system agents if empty.
@@ -73,10 +81,17 @@ class RestorationRepository(private val db: AppDatabase) {
                 )
             )
 
-            // 2. Insert Rooms
-            roomDao.insertRoom(
+            // 2. Insert Levels and Rooms
+            val proj1Level = jobDao.insertLevel(LevelEntity(projectId = proj1Id, name = "Level 1", sortOrder = 0))
+            val proj2Level = jobDao.insertLevel(LevelEntity(projectId = proj2Id, name = "Basement", sortOrder = 0))
+
+            val adminRoomId = roomDao.insertRoom(
                 RoomEntity(
                     projectId = proj1Id,
+                    levelId = proj1Level,
+                    waterCategory = 2,
+                    waterClass = 3,
+                    ceilingHeightFt = 10.0,
                     name = "Main Admin Open Space (Grid A)",
                     widthFt = 40,
                     heightFt = 30,
@@ -86,9 +101,10 @@ class RestorationRepository(private val db: AppDatabase) {
                 )
             )
 
-            roomDao.insertRoom(
+            val serverRoomId = roomDao.insertRoom(
                 RoomEntity(
                     projectId = proj1Id,
+                    levelId = proj1Level,
                     name = "Server & Telecom Enclosure",
                     widthFt = 15,
                     heightFt = 12,
@@ -98,9 +114,12 @@ class RestorationRepository(private val db: AppDatabase) {
                 )
             )
 
-            roomDao.insertRoom(
+            val recRoomId = roomDao.insertRoom(
                 RoomEntity(
                     projectId = proj2Id,
+                    levelId = proj2Level,
+                    waterCategory = 3,
+                    waterClass = 2,
                     name = "Recreation Center",
                     widthFt = 25,
                     heightFt = 20,
@@ -110,10 +129,33 @@ class RestorationRepository(private val db: AppDatabase) {
                 )
             )
 
+            // Moisture points, equipment, tasks and notes so the demo job detail screen has data
+            val day = 86400000L
+            val now = System.currentTimeMillis()
+            listOf(
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day),
+                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day),
+                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day)
+            ).forEach { jobDao.insertMoisturePoint(it) }
+            listOf(
+                EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Air Mover", label = "A1", startTime = now - day * 2),
+                EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Air Mover", label = "A2", startTime = now - day * 2),
+                EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Dehumidifier", label = "XL-2", startTime = now - day * 2),
+                EquipmentEntity(projectId = proj1Id, roomId = serverRoomId, type = "Air Scrubber", label = "S1", startTime = now - day * 2, endTime = now - day),
+                EquipmentEntity(projectId = proj2Id, roomId = recRoomId, type = "Dehumidifier", label = "D1", startTime = now - day)
+            ).forEach { jobDao.insertEquipment(it) }
+            jobDao.insertTask(TaskEntity(projectId = proj1Id, title = "Cut flood line at 24in in admin space", isDone = true))
+            jobDao.insertTask(TaskEntity(projectId = proj1Id, title = "Daily moisture check", dueDate = (now / day + 1) * day))
+            jobDao.insertTask(TaskEntity(projectId = proj1Id, title = "Send photos to adjuster"))
+            jobDao.insertNote(JobNoteEntity(projectId = proj1Id, text = "Owner approved removal of baseboards in admin space.", createdAt = now - day))
+
             // 3. Insert Historical Psychrometric Logs
             readingDao.insertReading(
                 ReadingEntity(
                     projectId = proj1Id,
+                    roomId = adminRoomId,
                     type = "Ambient",
                     areaName = "Main Admin Open Space",
                     temperatureF = 84.5,
@@ -156,6 +198,7 @@ class RestorationRepository(private val db: AppDatabase) {
             readingDao.insertReading(
                 ReadingEntity(
                     projectId = proj2Id,
+                    roomId = recRoomId,
                     type = "Ambient",
                     areaName = "Basement Recreation Center",
                     temperatureF = 72.0,
@@ -298,8 +341,78 @@ class RestorationRepository(private val db: AppDatabase) {
         roomDao.updateRoom(room)
     }
 
-    suspend fun deleteRoom(id: Long) = withContext(Dispatchers.IO) {
+    /** Deletes the room with its moisture points and equipment. Its readings stay on the job. */
+    suspend fun deleteRoom(id: Long) = db.withTransaction {
+        jobDao.deleteMoisturePointsForRoom(id)
+        jobDao.deleteEquipmentForRoom(id)
+        jobDao.unassignReadingsFromRoom(id)
         roomDao.deleteRoom(id)
+    }
+
+    // ==========================================
+    // Job detail operations (levels, moisture, equipment, tasks, notes)
+    // ==========================================
+    suspend fun addLevel(projectId: Long, name: String): Long = withContext(Dispatchers.IO) {
+        val order = jobDao.countLevels(projectId)
+        jobDao.insertLevel(LevelEntity(projectId = projectId, name = name, sortOrder = order))
+    }
+
+    suspend fun updateLevel(level: LevelEntity) = withContext(Dispatchers.IO) {
+        jobDao.updateLevel(level)
+    }
+
+    /** Deletes the level; its rooms are kept and moved to "No level". */
+    suspend fun deleteLevel(id: Long) = db.withTransaction {
+        jobDao.unassignRoomsFromLevel(id)
+        jobDao.deleteLevel(id)
+    }
+
+    suspend fun addMoisturePoint(point: MoisturePointEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.insertMoisturePoint(point)
+    }
+
+    suspend fun deleteMoisturePoint(id: Long) = withContext(Dispatchers.IO) {
+        jobDao.deleteMoisturePoint(id)
+    }
+
+    suspend fun addEquipment(equipment: EquipmentEntity): Long = withContext(Dispatchers.IO) {
+        val id = jobDao.insertEquipment(equipment)
+        eventDao.insertEventLog(
+            EventLogEntity(
+                type = "EQ_UPDATE",
+                message = "Equipment placed: ${equipment.label} ${equipment.type}",
+                payload = "{\"equipmentId\":$id,\"roomId\":${equipment.roomId}}"
+            )
+        )
+        id
+    }
+
+    suspend fun updateEquipment(equipment: EquipmentEntity) = withContext(Dispatchers.IO) {
+        jobDao.updateEquipment(equipment)
+    }
+
+    suspend fun deleteEquipment(id: Long) = withContext(Dispatchers.IO) {
+        jobDao.deleteEquipment(id)
+    }
+
+    suspend fun addTask(task: TaskEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.insertTask(task)
+    }
+
+    suspend fun updateTask(task: TaskEntity) = withContext(Dispatchers.IO) {
+        jobDao.updateTask(task)
+    }
+
+    suspend fun deleteTask(id: Long) = withContext(Dispatchers.IO) {
+        jobDao.deleteTask(id)
+    }
+
+    suspend fun addNote(note: JobNoteEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.insertNote(note)
+    }
+
+    suspend fun deleteNote(id: Long) = withContext(Dispatchers.IO) {
+        jobDao.deleteNote(id)
     }
 
     // ==========================================
