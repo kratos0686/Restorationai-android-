@@ -5,7 +5,22 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.restorationai.android.BuildConfig
 import com.restorationai.android.data.*
+import com.restorationai.android.sync.ImageCompressor
+import com.restorationai.android.sync.MlKitTextRecognizer
+import com.restorationai.android.sync.SyncScheduler
+import com.restorationai.android.sync.SyncServices
+import com.restorationai.android.sync.core.MeterOcr
+import com.restorationai.android.sync.core.MeterOcrRequest
+import com.restorationai.android.sync.core.MeterReading
+import com.restorationai.android.sync.core.SyncApi
+import com.restorationai.android.sync.core.toReading
+import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import com.restorationai.android.report.ReportPdfExporter
 import com.restorationai.android.report.ReportPdfInput
 import kotlinx.coroutines.delay
@@ -13,10 +28,11 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(FlowPreview::class)
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
-    private val repository = RestorationRepository(db)
+    private val repository = RestorationRepository(db, SyncIds.installId(application))
 
     // State flows
     val projectsList: StateFlow<List<ProjectEntity>> = repository.allProjects
@@ -56,6 +72,20 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _notesList = MutableStateFlow<List<JobNoteEntity>>(emptyList())
     val notesList: StateFlow<List<JobNoteEntity>> = _notesList.asStateFlow()
+
+    private val _photosList = MutableStateFlow<List<PhotoEntity>>(emptyList())
+    val photosList: StateFlow<List<PhotoEntity>> = _photosList.asStateFlow()
+
+    /** Unsent changes and photos for the active job, and how the last sync went. */
+    private val _pendingOps = MutableStateFlow(0)
+    val pendingOps: StateFlow<Int> = _pendingOps.asStateFlow()
+    private val _pendingPhotos = MutableStateFlow(0)
+    val pendingPhotos: StateFlow<Int> = _pendingPhotos.asStateFlow()
+    private val _syncState = MutableStateFlow<SyncStateEntity?>(null)
+    val syncState: StateFlow<SyncStateEntity?> = _syncState.asStateFlow()
+
+    /** False until API_BASE_URL is set at build time; the UI then shows "saved on this phone". */
+    val syncEnabled: Boolean = SyncServices.enabled
 
     private val _selectedRoom = MutableStateFlow<RoomEntity?>(null)
     val selectedRoom: StateFlow<RoomEntity?> = _selectedRoom.asStateFlow()
@@ -152,6 +182,24 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             },
             viewModelScope.launch {
                 repository.getNotesForProject(project.id).collect { _notesList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getPhotosForProject(project.id).collect { _photosList.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingOps(project.id).collect { _pendingOps.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingPhotos(project.id).collect { _pendingPhotos.value = it }
+            },
+            viewModelScope.launch {
+                repository.observeSyncState(project.id).collect { _syncState.value = it }
+            },
+            // Any save queues outbox work; ask for a sync a moment later so a burst of edits goes in one run.
+            viewModelScope.launch {
+                combine(repository.countPendingOps(project.id), repository.countPendingPhotos(project.id)) { a, b -> a + b }
+                    .debounce(2000)
+                    .collect { pending -> if (pending > 0) SyncScheduler.requestSync(getApplication(), project.id) }
             }
         )
     }
@@ -164,6 +212,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _equipmentList.value = emptyList()
         _tasksList.value = emptyList()
         _notesList.value = emptyList()
+        _photosList.value = emptyList()
+        _pendingOps.value = 0
+        _pendingPhotos.value = 0
+        _syncState.value = null
     }
 
     private fun cancelProjectCollectors() {
@@ -331,6 +383,84 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val updated = transform(current)
         _activeProject.value = updated
         viewModelScope.launch { repository.updateProject(updated) }
+    }
+
+    // ==========================================
+    // Photos, meter scan and sync
+    // ==========================================
+
+    /** Compresses a camera capture (2048 px, 2 MB), saves it under the job and queues the upload. */
+    fun addPhoto(roomId: Long?, capture: File, caption: String = "") {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            try {
+                val id = UUID.randomUUID().toString()
+                val dir = File(getApplication<Application>().filesDir, "photos/$projId").apply { mkdirs() }
+                val saved = withContext(Dispatchers.Default) { ImageCompressor.compress(capture, File(dir, "$id.jpg")) }
+                repository.addPhoto(
+                    PhotoEntity(id = id, projectId = projId, roomId = roomId, localPath = saved.absolutePath, caption = caption.trim())
+                )
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Could not save photo", e)
+            } finally {
+                capture.delete()
+            }
+        }
+    }
+
+    fun deletePhoto(id: String) {
+        viewModelScope.launch { repository.deletePhoto(id) }
+    }
+
+    /**
+     * Reads a meter photo: ML Kit on the phone first, the server's /ai/meter-ocr only when that is
+     * unsure and the phone is online. The result only prefills fields; the tech confirms before saving.
+     */
+    fun scanMeter(image: File, onResult: (MeterReading) -> Unit) {
+        val app = getApplication<Application>()
+        val api = SyncServices.api()
+        val server = if (api == null) null else serverMeterOcr(api)
+        viewModelScope.launch {
+            val reading = try {
+                withContext(Dispatchers.IO) {
+                    // Shrink first: OCR is as good at 2048 px and the upload is smaller.
+                    val small = ImageCompressor.compress(image, File(app.cacheDir, "meter-${System.currentTimeMillis()}.jpg"))
+                    try {
+                        MeterOcr(MlKitTextRecognizer(app), server) { SyncServices.isOnline(app) }.read(small)
+                    } finally {
+                        small.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Meter scan failed", e)
+                MeterReading.EMPTY
+            } finally {
+                image.delete()
+            }
+            onResult(reading)
+        }
+    }
+
+    /** The backend fallback for meter OCR (POST /ai/meter-ocr). Only used when the phone is unsure and online. */
+    private fun serverMeterOcr(api: SyncApi): suspend (File) -> MeterReading? = { file ->
+        val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        api.meterOcr(MeterOcrRequest(imageBase64 = b64)).toReading()
+    }
+
+    /** Links the active job to its project id in the web app. Blank unlinks it (stops syncing). */
+    fun linkProject(remoteId: String) {
+        val current = _activeProject.value ?: return
+        val updated = current.copy(remoteId = remoteId.trim().ifEmpty { null })
+        _activeProject.value = updated
+        viewModelScope.launch {
+            repository.updateProject(updated)
+            if (updated.remoteId != null) SyncScheduler.requestSync(getApplication(), updated.id)
+        }
+    }
+
+    fun syncNow() {
+        val project = _activeProject.value ?: return
+        SyncScheduler.requestSync(getApplication(), project.id)
     }
 
     fun addLevel(name: String) {

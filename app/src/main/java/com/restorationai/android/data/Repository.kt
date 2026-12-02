@@ -11,7 +11,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.random.Random
 
-class RestorationRepository(private val db: AppDatabase) {
+/**
+ * @param installId this phone's random id (SyncIds.installId), used to build sync ids that do not
+ * collide with other phones. Tests can leave the default.
+ */
+class RestorationRepository(private val db: AppDatabase, private val installId: String = "local") {
 
     private val projectDao = db.projectDao()
     private val readingDao = db.readingDao()
@@ -19,6 +23,8 @@ class RestorationRepository(private val db: AppDatabase) {
     private val agentDao = db.agentDao()
     private val eventDao = db.eventDao()
     private val jobDao = db.jobDetailDao()
+    private val syncDao = db.syncDao()
+    private val outbox = Outbox(syncDao)
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
     val allAgents: Flow<List<ServiceAgentEntity>> = agentDao.getAllAgentsFlow()
@@ -38,6 +44,31 @@ class RestorationRepository(private val db: AppDatabase) {
     fun getEquipmentForProject(projectId: Long): Flow<List<EquipmentEntity>> = jobDao.getEquipmentForProject(projectId)
     fun getTasksForProject(projectId: Long): Flow<List<TaskEntity>> = jobDao.getTasksForProject(projectId)
     fun getNotesForProject(projectId: Long): Flow<List<JobNoteEntity>> = jobDao.getNotesForProject(projectId)
+    fun getPhotosForProject(projectId: Long): Flow<List<PhotoEntity>> = syncDao.getPhotosForProject(projectId)
+    fun countPendingOps(projectId: Long): Flow<Int> = syncDao.countPendingOps(projectId)
+    fun countPendingPhotos(projectId: Long): Flow<Int> = syncDao.countPendingPhotos(projectId)
+    fun observeSyncState(projectId: Long): Flow<SyncStateEntity?> = syncDao.observeSyncState(projectId)
+
+    // ==========================================
+    // Sync payloads. Every change below writes its row and its outbox op in one transaction,
+    // so a process kill mid-save leaves both or neither.
+    // ==========================================
+    private fun roomKey(roomId: Long) = SyncIds.room(installId, roomId)
+    private fun parentKey(projectId: Long, roomId: Long?) = SyncIds.parent(installId, projectId, roomId)
+
+    private fun roomPatch(room: RoomEntity): Map<String, Any?> = mapOf(
+        "name" to room.name,
+        "widthFt" to room.widthFt,
+        "lengthFt" to room.heightFt,
+        "ceilingHeightFt" to room.ceilingHeightFt,
+        "floorMaterial" to room.floorMaterial,
+        "waterCategory" to room.waterCategory,
+        "waterClass" to room.waterClass,
+        "dryGoalGpp" to room.dryGoalGpp
+    )
+
+    private fun readingId(r: ReadingEntity) = SyncIds.reading(parentKey(r.projectId, r.roomId), r.dateRecorded)
+    private fun moistureId(p: MoisturePointEntity) = SyncIds.moisture(roomKey(p.roomId), p.dateRecorded)
 
     /**
      * Seeds realistic restoration jobs and system agents if empty.
@@ -309,8 +340,25 @@ class RestorationRepository(private val db: AppDatabase) {
         projectDao.updateProject(project)
     }
 
-    suspend fun addReading(reading: ReadingEntity): Long = withContext(Dispatchers.IO) {
+    suspend fun addReading(reading: ReadingEntity): Long = db.withTransaction {
         val id = readingDao.insertReading(reading)
+        // Raw temp (F) and RH are what count; the server recomputes GPP and dew point.
+        outbox.put(
+            projectId = reading.projectId,
+            id = readingId(reading),
+            kind = "reading",
+            parentId = parentKey(reading.projectId, reading.roomId),
+            patch = mapOf(
+                "type" to reading.type,
+                "areaName" to reading.areaName,
+                "temp" to reading.temperatureF,
+                "rh" to reading.relativeHumidity,
+                "gpp" to reading.gpp,
+                "dewPoint" to reading.dewPointF,
+                "timestamp" to reading.dateRecorded
+            ),
+            now = reading.dateRecorded
+        )
         eventDao.insertEventLog(
             EventLogEntity(
                 type = "EQ_UPDATE",
@@ -321,12 +369,15 @@ class RestorationRepository(private val db: AppDatabase) {
         id
     }
 
-    suspend fun deleteReading(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteReading(id: Long) = db.withTransaction {
+        val reading = readingDao.getReading(id) ?: return@withTransaction
         readingDao.deleteReading(id)
+        outbox.put(reading.projectId, readingId(reading), "reading", parentKey(reading.projectId, reading.roomId), emptyMap(), delete = true)
     }
 
-    suspend fun addRoom(room: RoomEntity): Long = withContext(Dispatchers.IO) {
+    suspend fun addRoom(room: RoomEntity): Long = db.withTransaction {
         val id = roomDao.insertRoom(room)
+        outbox.put(room.projectId, roomKey(id), "room", SyncIds.job(installId, room.projectId), roomPatch(room))
         eventDao.insertEventLog(
             EventLogEntity(
                 type = "SYSTEM",
@@ -337,12 +388,21 @@ class RestorationRepository(private val db: AppDatabase) {
         id
     }
 
-    suspend fun updateRoom(room: RoomEntity) = withContext(Dispatchers.IO) {
+    suspend fun updateRoom(room: RoomEntity) = db.withTransaction {
+        val before = roomDao.getRoom(room.id)
         roomDao.updateRoom(room)
+        // Wet/dry grid taps change nothing the server stores, so they queue no op.
+        if (before == null || roomPatch(before) != roomPatch(room)) {
+            outbox.put(room.projectId, roomKey(room.id), "room", SyncIds.job(installId, room.projectId), roomPatch(room))
+        }
     }
 
     /** Deletes the room with its moisture points and equipment. Its readings stay on the job. */
     suspend fun deleteRoom(id: Long) = db.withTransaction {
+        roomDao.getRoom(id)?.let { room ->
+            outbox.put(room.projectId, roomKey(id), "room", SyncIds.job(installId, room.projectId), emptyMap(), delete = true)
+        }
+        syncDao.unassignPhotosFromRoom(id) // photos stay on the job
         jobDao.deleteMoisturePointsForRoom(id)
         jobDao.deleteEquipmentForRoom(id)
         jobDao.unassignReadingsFromRoom(id)
@@ -367,12 +427,61 @@ class RestorationRepository(private val db: AppDatabase) {
         jobDao.deleteLevel(id)
     }
 
-    suspend fun addMoisturePoint(point: MoisturePointEntity): Long = withContext(Dispatchers.IO) {
-        jobDao.insertMoisturePoint(point)
+    suspend fun addMoisturePoint(point: MoisturePointEntity): Long = db.withTransaction {
+        val id = jobDao.insertMoisturePoint(point)
+        outbox.put(
+            projectId = point.projectId,
+            id = moistureId(point),
+            kind = "materialReading",
+            parentId = roomKey(point.roomId),
+            patch = mapOf(
+                "material" to point.material,
+                "location" to point.location,
+                "value" to point.value,
+                "dryGoal" to point.dryGoal,
+                "timestamp" to point.dateRecorded
+            ),
+            now = point.dateRecorded
+        )
+        id
     }
 
-    suspend fun deleteMoisturePoint(id: Long) = withContext(Dispatchers.IO) {
+    suspend fun deleteMoisturePoint(id: Long) = db.withTransaction {
+        val point = jobDao.getMoisturePoint(id) ?: return@withTransaction
         jobDao.deleteMoisturePoint(id)
+        outbox.put(point.projectId, moistureId(point), "materialReading", roomKey(point.roomId), emptyMap(), delete = true)
+    }
+
+    // ==========================================
+    // Photos
+    // ==========================================
+    /** Saves an already-compressed photo and queues it for upload, in one transaction. */
+    suspend fun addPhoto(photo: PhotoEntity) = db.withTransaction {
+        syncDao.insertPhoto(photo)
+        outbox.put(
+            projectId = photo.projectId,
+            id = photo.id,
+            kind = "photo",
+            parentId = parentKey(photo.projectId, photo.roomId),
+            patch = mapOf(
+                "url" to "file://${photo.localPath}", // replaced by the durable URL once uploaded
+                "pendingMediaId" to photo.id,
+                "caption" to photo.caption,
+                "timestamp" to photo.createdAt
+            ),
+            now = photo.createdAt
+        )
+    }
+
+    /** Removes the photo row, queues the delete, then removes the file from the device. */
+    suspend fun deletePhoto(id: String) {
+        val photo = db.withTransaction {
+            val existing = syncDao.getPhoto(id) ?: return@withTransaction null
+            syncDao.deletePhoto(id)
+            outbox.put(existing.projectId, id, "photo", parentKey(existing.projectId, existing.roomId), emptyMap(), delete = true)
+            existing
+        } ?: return
+        withContext(Dispatchers.IO) { java.io.File(photo.localPath).delete() }
     }
 
     suspend fun addEquipment(equipment: EquipmentEntity): Long = withContext(Dispatchers.IO) {

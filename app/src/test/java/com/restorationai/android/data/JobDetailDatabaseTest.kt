@@ -27,7 +27,7 @@ class JobDetailDatabaseTest {
         db?.close()
     }
 
-    /** A v1 database (as shipped before job detail data) must upgrade to v2 without losing jobs. */
+    /** A v1 database (as shipped before job detail data) must upgrade to the current version without losing jobs. */
     @Test
     fun migrationFromV1KeepsSavedJobs() = runBlocking {
         val name = "migration-test.db"
@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
             .build()
         db = migrated
 
@@ -61,6 +61,11 @@ class JobDetailDatabaseTest {
         assertNull(reading.roomId)
 
         assertTrue(migrated.jobDetailDao().getLevelsForProject(1).first().isEmpty())
+
+        // v3: not linked to a web job, and the sync tables exist and are empty
+        assertNull(project?.remoteId)
+        assertTrue(migrated.syncDao().getPendingOps(1, 10).isEmpty())
+        assertTrue(migrated.syncDao().getPhotosForProject(1).first().isEmpty())
     }
 
     @Test

@@ -19,7 +19,10 @@ data class ProjectEntity(
     val status: String, // "Active" or "Completed"
     val dateCreated: Long = System.currentTimeMillis(),
     // When the water damage happened, if the tech has entered it (added in DB v2)
-    val dateOfLoss: Long? = null
+    val dateOfLoss: Long? = null,
+    // The matching project id in the web app, set when the tech links the job (added in DB v3).
+    // Null means the job lives on this device only and is not synced.
+    val remoteId: String? = null
 )
 
 @Entity(tableName = "readings")
@@ -169,6 +172,9 @@ interface ReadingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReading(reading: ReadingEntity): Long
 
+    @Query("SELECT * FROM readings WHERE id = :id")
+    suspend fun getReading(id: Long): ReadingEntity?
+
     @Query("DELETE FROM readings WHERE id = :id")
     suspend fun deleteReading(id: Long)
 }
@@ -183,6 +189,9 @@ interface RoomDao {
 
     @Update
     suspend fun updateRoom(room: RoomEntity)
+
+    @Query("SELECT * FROM rooms WHERE id = :id")
+    suspend fun getRoom(id: Long): RoomEntity?
 
     @Query("DELETE FROM rooms WHERE id = :id")
     suspend fun deleteRoom(id: Long)
@@ -215,6 +224,9 @@ interface JobDetailDao {
 
     @Insert
     suspend fun insertMoisturePoint(point: MoisturePointEntity): Long
+
+    @Query("SELECT * FROM moisture_points WHERE id = :id")
+    suspend fun getMoisturePoint(id: Long): MoisturePointEntity?
 
     @Query("DELETE FROM moisture_points WHERE id = :id")
     suspend fun deleteMoisturePoint(id: Long)
@@ -315,9 +327,13 @@ interface EventDao {
         MoisturePointEntity::class,
         EquipmentEntity::class,
         TaskEntity::class,
-        JobNoteEntity::class
+        JobNoteEntity::class,
+        PhotoEntity::class,
+        OutboxOpEntity::class,
+        SyncStateEntity::class,
+        RemoteItemEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -327,6 +343,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun agentDao(): AgentDao
     abstract fun eventDao(): EventDao
     abstract fun jobDetailDao(): JobDetailDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
         @Volatile
@@ -371,6 +388,39 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 -> v3: photos, the sync outbox, per-job sync state, pulled server items, and the
+         * web-app project id on jobs. Keeps everything already saved on the device.
+         */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE projects ADD COLUMN remoteId TEXT")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `photos` (`id` TEXT NOT NULL, `projectId` INTEGER NOT NULL, " +
+                        "`roomId` INTEGER, `localPath` TEXT NOT NULL, `remoteUrl` TEXT, `caption` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `uploadState` TEXT NOT NULL, `uploadAttempts` INTEGER NOT NULL, " +
+                        "`uploadError` TEXT, PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `outbox_ops` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`opId` TEXT NOT NULL, `projectId` INTEGER NOT NULL, `itemId` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`opJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_outbox_ops_opId` ON `outbox_ops` (`opId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_state` (`projectId` INTEGER NOT NULL, `cursor` INTEGER NOT NULL, " +
+                        "`lastSyncAt` INTEGER, `lastStatus` TEXT NOT NULL, `lastError` TEXT, `conflicts` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`projectId`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `remote_items` (`projectId` INTEGER NOT NULL, `id` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `parentId` TEXT, `dataJson` TEXT NOT NULL, `rev` INTEGER NOT NULL, " +
+                        "`deleted` INTEGER NOT NULL, `conflict` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`projectId`, `id`))"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -378,7 +428,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

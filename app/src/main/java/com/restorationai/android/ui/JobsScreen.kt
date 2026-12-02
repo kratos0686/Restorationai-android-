@@ -24,13 +24,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.restorationai.android.data.*
+import com.restorationai.android.sync.core.MeterReading
 import com.restorationai.android.ui.theme.*
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -191,6 +197,7 @@ fun JobDetailsScreen(viewModel: AppViewModel, project: ProjectEntity, onBack: ()
                 colors = AssistChipDefaults.assistChipColors(labelColor = Color.White)
             )
         }
+        SyncStatusRow(viewModel, project)
 
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
@@ -478,6 +485,8 @@ fun ChamberDetailView(
 ) {
     var expandedSection by remember(room.id) { mutableStateOf<String?>("Dimension / Damage") }
     var editing by remember { mutableStateOf(false) }
+    val allPhotos by viewModel.photosList.collectAsStateWithLifecycle()
+    val roomPhotos = allPhotos.filter { it.roomId == room.id }
     var confirmDelete by remember { mutableStateOf(false) }
 
     Card(
@@ -500,7 +509,8 @@ fun ChamberDetailView(
                 "Dimension / Damage" to null,
                 "Atmospheric" to readings.size,
                 "Moisture Content" to moisture.size,
-                "Equipment" to equipment.count { it.endTime == null }
+                "Equipment" to equipment.count { it.endTime == null },
+                "Photos" to roomPhotos.size
             )
             sections.forEach { (section, count) ->
                 HorizontalDivider(color = SlatePanelBorder)
@@ -529,6 +539,7 @@ fun ChamberDetailView(
                             "Atmospheric" -> AtmosphericContent(viewModel, room, readings)
                             "Moisture Content" -> MoistureContent(viewModel, room, moisture)
                             "Equipment" -> EquipmentContent(viewModel, room, equipment)
+                            "Photos" -> PhotosContent(viewModel, room, roomPhotos)
                         }
                     }
                 }
@@ -606,6 +617,7 @@ fun AtmosphericContent(viewModel: AppViewModel, room: RoomEntity, readings: List
     }
     if (adding) {
         RoomReadingDialog(
+            onScanMeter = viewModel::scanMeter,
             onDismiss = { adding = false },
             onConfirm = { type, temp, rh ->
                 viewModel.addReading(type, room.name, temp, rh, roomId = room.id)
@@ -680,6 +692,7 @@ fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<Mois
     if (adding || dialogFor != null) {
         val prefill = dialogFor
         MoisturePointDialog(
+            onScanMeter = viewModel::scanMeter,
             initialMaterial = prefill?.material ?: room.floorMaterial,
             initialLocation = prefill?.location ?: "",
             initialGoal = prefill?.dryGoal,
@@ -1014,10 +1027,15 @@ private fun RoomFormDialog(
 }
 
 @Composable
-private fun RoomReadingDialog(onDismiss: () -> Unit, onConfirm: (String, Double, Double) -> Unit) {
+private fun RoomReadingDialog(
+    onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Double, Double) -> Unit
+) {
     var type by remember { mutableStateOf("Ambient") }
     var temp by remember { mutableStateOf("") }
     var rh by remember { mutableStateOf("") }
+    var scanNote by remember { mutableStateOf<String?>(null) }
     val t = temp.toDoubleOrNull()
     val h = rh.toDoubleOrNull()
     val valid = t != null && h != null && h in 0.0..100.0
@@ -1029,10 +1047,18 @@ private fun RoomReadingDialog(onDismiss: () -> Unit, onConfirm: (String, Double,
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChoiceRow(listOf("Ambient", "Inlet", "Outlet", "HVAC"), type) { type = it }
+                if (onScanMeter != null) {
+                    ScanMeterButton(onScanMeter, onStatus = { scanNote = it }) { r ->
+                        r.tempF?.let { temp = fmt(it) }
+                        r.rh?.let { rh = fmt(it) }
+                        scanNote = scanResultNote(r.tempF != null || r.rh != null)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DarkTextField(temp, { temp = it }, "Temp °F", Modifier.weight(1f), KeyboardType.Decimal)
                     DarkTextField(rh, { rh = it }, "RH %", Modifier.weight(1f), KeyboardType.Decimal)
                 }
+                scanNote?.let { Text(it, color = ElectricAmber, fontSize = 12.sp) }
                 if (t != null && h != null && h in 0.0..100.0) {
                     Text("GPP ${fmt(Psychrometrics.calculateGPP(t, h), 2)} · Dew point ${fmt(Psychrometrics.calculateDewPointF(t, h))}°F", color = SlateTextSecondary, fontSize = 12.sp)
                 }
@@ -1047,6 +1073,7 @@ private fun RoomReadingDialog(onDismiss: () -> Unit, onConfirm: (String, Double,
 
 @Composable
 private fun MoisturePointDialog(
+    onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
     initialMaterial: String,
     initialLocation: String,
     initialGoal: Double?,
@@ -1057,6 +1084,7 @@ private fun MoisturePointDialog(
     var location by remember { mutableStateOf(initialLocation) }
     var value by remember { mutableStateOf("") }
     var goal by remember { mutableStateOf(initialGoal?.let { fmt(it) } ?: "") }
+    var scanNote by remember { mutableStateOf<String?>(null) }
     val v = value.toDoubleOrNull()
     val g = goal.toDoubleOrNull()
     val valid = material.isNotBlank() && v != null && g != null
@@ -1069,10 +1097,17 @@ private fun MoisturePointDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DarkTextField(material, { material = it }, "Material (e.g. Drywall)", Modifier.fillMaxWidth())
                 DarkTextField(location, { location = it }, "Location / ID (e.g. North wall 12in)", Modifier.fillMaxWidth())
+                if (onScanMeter != null) {
+                    ScanMeterButton(onScanMeter, onStatus = { scanNote = it }) { r ->
+                        r.moisture?.let { value = fmt(it) }
+                        scanNote = scanResultNote(r.moisture != null)
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DarkTextField(value, { value = it }, "Reading", Modifier.weight(1f), KeyboardType.Decimal)
                     DarkTextField(goal, { goal = it }, "Dry goal", Modifier.weight(1f), KeyboardType.Decimal)
                 }
+                scanNote?.let { Text(it, color = ElectricAmber, fontSize = 12.sp) }
             }
         },
         confirmButton = {
@@ -1080,6 +1115,210 @@ private fun MoisturePointDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) } }
     )
+}
+
+// ==========================================================
+// Meter scan
+// ==========================================================
+
+/** Opens the camera, reads the meter photo and hands back what it found (never saves on its own). */
+@Composable
+private fun ScanMeterButton(
+    onScanMeter: (File, (MeterReading) -> Unit) -> Unit,
+    onStatus: (String?) -> Unit,
+    onResult: (MeterReading) -> Unit
+) {
+    var camera by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    OutlinedButton(
+        onClick = { camera = true },
+        enabled = !scanning,
+        border = BorderStroke(1.dp, CyanAccent),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+    ) {
+        if (scanning) {
+            CircularProgressIndicator(color = CyanAccent, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+        } else {
+            Icon(Icons.Default.CameraAlt, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(if (scanning) "Reading meter..." else "Scan meter", color = CyanAccent)
+    }
+    if (camera) {
+        CameraCaptureDialog(
+            title = "Fill the frame with the meter display",
+            onDismiss = { camera = false },
+            onCaptured = { file ->
+                camera = false
+                scanning = true
+                onStatus(null)
+                onScanMeter(file) { reading ->
+                    scanning = false
+                    onResult(reading)
+                }
+            }
+        )
+    }
+}
+
+private fun scanResultNote(filledSomething: Boolean): String =
+    if (!filledSomething) "Couldn't read the meter. Type the values in, or scan again closer and without glare."
+    else "Filled from the meter photo. Check the numbers before saving."
+
+// ==========================================================
+// Photos
+// ==========================================================
+
+@Composable
+fun PhotosContent(viewModel: AppViewModel, room: RoomEntity, photos: List<PhotoEntity>) {
+    var camera by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf<PhotoEntity?>(null) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (photos.isEmpty()) {
+            Text("No photos in this room yet.", color = SlateTextSecondary, fontSize = 12.sp)
+        } else {
+            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                photos.forEach { photo -> PhotoThumb(photo) { viewing = photo } }
+            }
+        }
+        TextButton(onClick = { camera = true }) {
+            Icon(Icons.Default.CameraAlt, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text("Take photo", color = CyanAccent)
+        }
+    }
+    if (camera) {
+        CameraCaptureDialog(
+            title = "Photo for ${room.name}",
+            onDismiss = { camera = false },
+            onCaptured = { file ->
+                camera = false
+                viewModel.addPhoto(room.id, file)
+            }
+        )
+    }
+    viewing?.let { photo ->
+        PhotoViewerDialog(photo, onDismiss = { viewing = null }, onDelete = { viewModel.deletePhoto(photo.id); viewing = null })
+    }
+}
+
+@Composable
+private fun PhotoThumb(photo: PhotoEntity, onClick: () -> Unit) {
+    Box(modifier = Modifier.size(88.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
+        AsyncImage(
+            model = File(photo.localPath),
+            contentDescription = photo.caption.ifEmpty { "Job photo" },
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        val badge = when (photo.uploadState) {
+            PhotoUploadState.PENDING -> Icons.Default.CloudUpload to ElectricAmber
+            PhotoUploadState.FAILED -> Icons.Default.ErrorOutline to RedAlert
+            else -> null
+        }
+        badge?.let { (icon, tint) ->
+            Icon(
+                icon,
+                contentDescription = if (photo.uploadState == PhotoUploadState.FAILED) "Upload failed" else "Not uploaded yet",
+                tint = tint,
+                modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(18.dp).background(ObsidianBackground, CircleShape).padding(2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun PhotoViewerDialog(photo: PhotoEntity, onDismiss: () -> Unit, onDelete: () -> Unit) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(modifier = Modifier.fillMaxSize().background(Color.Black).padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Close photo", tint = Color.White) }
+                Text(formatDateTime(photo.createdAt), color = Color.White, modifier = Modifier.weight(1f))
+                IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, contentDescription = "Delete photo", tint = RedAlert) }
+            }
+            AsyncImage(
+                model = File(photo.localPath),
+                contentDescription = photo.caption.ifEmpty { "Job photo" },
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            )
+            val status = when (photo.uploadState) {
+                PhotoUploadState.UPLOADED -> "Uploaded"
+                PhotoUploadState.FAILED -> "Upload failed: ${photo.uploadError ?: "unknown error"}"
+                else -> "Saved on this phone; uploads when the job syncs"
+            }
+            Text(status, color = SlateTextSecondary, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+    }
+    if (confirmDelete) {
+        ConfirmDialog(
+            title = "Delete this photo?",
+            message = "It is removed from this phone, and from the web job once synced.",
+            confirmText = "Delete",
+            onDismiss = { confirmDelete = false },
+            onConfirm = { confirmDelete = false; onDelete() }
+        )
+    }
+}
+
+// ==========================================================
+// Sync status
+// ==========================================================
+
+/** One line under the job title: where this job's data lives and whether it is sent. Tap to link or sync. */
+@Composable
+private fun SyncStatusRow(viewModel: AppViewModel, project: ProjectEntity) {
+    val pendingOps by viewModel.pendingOps.collectAsStateWithLifecycle()
+    val pendingPhotos by viewModel.pendingPhotos.collectAsStateWithLifecycle()
+    val state by viewModel.syncState.collectAsStateWithLifecycle()
+    var linking by remember { mutableStateOf(false) }
+
+    val pending = pendingOps + pendingPhotos
+    val (label, color) = when {
+        !viewModel.syncEnabled -> "Saved on this phone (sync not set up)" to SlateTextSecondary
+        project.remoteId == null -> "Not linked to a web job. Tap to link" to SlateTextSecondary
+        state?.lastStatus == SyncStatus.SIGN_IN -> "Sign in again to sync" to RedAlert
+        state?.lastStatus == SyncStatus.ERROR -> (state?.lastError ?: "Sync error") to RedAlert
+        pending > 0 -> "$pending change(s) waiting to sync. Tap to sync now" to ElectricAmber
+        state?.lastError != null -> state!!.lastError!! to ElectricAmber
+        state?.lastSyncAt != null -> "Synced ${formatDateTime(state!!.lastSyncAt!!)}" to CyberTeal
+        else -> "Linked. Tap to sync now" to CyanAccent
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = viewModel.syncEnabled) {
+                if (project.remoteId == null) linking = true else viewModel.syncNow()
+            }
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (project.remoteId != null && viewModel.syncEnabled) Icons.Default.Cloud else Icons.Default.CloudOff,
+            contentDescription = null,
+            tint = color,
+            modifier = Modifier.size(14.dp)
+        )
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(label, color = color, fontSize = 12.sp, modifier = Modifier.weight(1f), maxLines = 2)
+        if (project.remoteId != null && viewModel.syncEnabled) {
+            TextButton(onClick = { linking = true }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                Text("Link", color = SlateTextSecondary, fontSize = 11.sp)
+            }
+        }
+    }
+    if (linking) {
+        TextPromptDialog(
+            title = "Link to web job",
+            label = "Project id from the web app (blank to unlink)",
+            initial = project.remoteId ?: "",
+            confirmText = "Save",
+            allowBlank = true,
+            onDismiss = { linking = false },
+            onConfirm = { viewModel.linkProject(it); linking = false }
+        )
+    }
 }
 
 @Composable
