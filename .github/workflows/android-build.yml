@@ -16,7 +16,7 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: "21"  # Robolectric needs Java 21 to run tests against Android SDK 36
 
       # ubuntu-latest already ships the Android SDK (ANDROID_HOME); Gradle downloads any missing platform.
       - uses: gradle/actions/setup-gradle@v4
