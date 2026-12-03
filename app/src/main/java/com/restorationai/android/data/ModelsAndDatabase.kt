@@ -17,7 +17,12 @@ data class ProjectEntity(
     val longitude: Double,
     val notes: String,
     val status: String, // "Active" or "Completed"
-    val dateCreated: Long = System.currentTimeMillis()
+    val dateCreated: Long = System.currentTimeMillis(),
+    // When the water damage happened, if the tech has entered it (added in DB v2)
+    val dateOfLoss: Long? = null,
+    // The matching project id in the web app, set when the tech links the job (added in DB v3).
+    // Null means the job lives on this device only and is not synced.
+    val remoteId: String? = null
 )
 
 @Entity(tableName = "readings")
@@ -31,7 +36,9 @@ data class ReadingEntity(
     val gpp: Double,
     val dewPointF: Double,
     val vaporPressure: Double,
-    val dateRecorded: Long = System.currentTimeMillis()
+    val dateRecorded: Long = System.currentTimeMillis(),
+    // Room this reading was taken in, or null for job-wide readings (added in DB v2)
+    val roomId: Long? = null
 )
 
 @Entity(tableName = "rooms")
@@ -44,7 +51,64 @@ data class RoomEntity(
     // Format: "x,y:WET;x,y:DRY"
     val gridStatusString: String = "",
     val floorMaterial: String = "Concrete",
-    val dryGoalGpp: Double = 40.0
+    val dryGoalGpp: Double = 40.0,
+    // Added in DB v2. widthFt x heightFt are the floor-plan dimensions (width x length).
+    val levelId: Long? = null,
+    val ceilingHeightFt: Double = 8.0,
+    val waterCategory: Int = 1, // IICRC S500 category 1-3
+    val waterClass: Int = 2 // IICRC S500 class 1-4
+)
+
+/** A floor of the building (Basement, Level 1, ...). Rooms point at it through RoomEntity.levelId. */
+@Entity(tableName = "levels")
+data class LevelEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val name: String,
+    val sortOrder: Int = 0
+)
+
+/** One moisture-meter reading on one marked spot in a room, e.g. "Drywall, north wall 12in" = 72. */
+@Entity(tableName = "moisture_points")
+data class MoisturePointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val roomId: Long,
+    val material: String,
+    val location: String,
+    val value: Double,
+    val dryGoal: Double,
+    val dateRecorded: Long = System.currentTimeMillis()
+)
+
+/** A drying machine placed in a room. endTime is null while it is still running. */
+@Entity(tableName = "equipment")
+data class EquipmentEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val roomId: Long,
+    val type: String, // "Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"
+    val label: String, // asset tag or short name, e.g. "A1"
+    val startTime: Long = System.currentTimeMillis(),
+    val endTime: Long? = null
+)
+
+@Entity(tableName = "tasks")
+data class TaskEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val title: String,
+    val isDone: Boolean = false,
+    val dueDate: Long? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "job_notes")
+data class JobNoteEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val text: String,
+    val createdAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "service_agents")
@@ -108,6 +172,9 @@ interface ReadingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReading(reading: ReadingEntity): Long
 
+    @Query("SELECT * FROM readings WHERE id = :id")
+    suspend fun getReading(id: Long): ReadingEntity?
+
     @Query("DELETE FROM readings WHERE id = :id")
     suspend fun deleteReading(id: Long)
 }
@@ -123,8 +190,92 @@ interface RoomDao {
     @Update
     suspend fun updateRoom(room: RoomEntity)
 
+    @Query("SELECT * FROM rooms WHERE id = :id")
+    suspend fun getRoom(id: Long): RoomEntity?
+
     @Query("DELETE FROM rooms WHERE id = :id")
     suspend fun deleteRoom(id: Long)
+}
+
+@Dao
+interface JobDetailDao {
+    // Levels
+    @Query("SELECT * FROM levels WHERE projectId = :projectId ORDER BY sortOrder ASC, id ASC")
+    fun getLevelsForProject(projectId: Long): Flow<List<LevelEntity>>
+
+    @Query("SELECT COUNT(*) FROM levels WHERE projectId = :projectId")
+    suspend fun countLevels(projectId: Long): Int
+
+    @Insert
+    suspend fun insertLevel(level: LevelEntity): Long
+
+    @Update
+    suspend fun updateLevel(level: LevelEntity)
+
+    @Query("DELETE FROM levels WHERE id = :id")
+    suspend fun deleteLevel(id: Long)
+
+    @Query("UPDATE rooms SET levelId = NULL WHERE levelId = :levelId")
+    suspend fun unassignRoomsFromLevel(levelId: Long)
+
+    // Moisture points
+    @Query("SELECT * FROM moisture_points WHERE projectId = :projectId ORDER BY dateRecorded DESC")
+    fun getMoisturePointsForProject(projectId: Long): Flow<List<MoisturePointEntity>>
+
+    @Insert
+    suspend fun insertMoisturePoint(point: MoisturePointEntity): Long
+
+    @Query("SELECT * FROM moisture_points WHERE id = :id")
+    suspend fun getMoisturePoint(id: Long): MoisturePointEntity?
+
+    @Query("DELETE FROM moisture_points WHERE id = :id")
+    suspend fun deleteMoisturePoint(id: Long)
+
+    @Query("DELETE FROM moisture_points WHERE roomId = :roomId")
+    suspend fun deleteMoisturePointsForRoom(roomId: Long)
+
+    // Equipment
+    @Query("SELECT * FROM equipment WHERE projectId = :projectId ORDER BY startTime DESC")
+    fun getEquipmentForProject(projectId: Long): Flow<List<EquipmentEntity>>
+
+    @Insert
+    suspend fun insertEquipment(equipment: EquipmentEntity): Long
+
+    @Update
+    suspend fun updateEquipment(equipment: EquipmentEntity)
+
+    @Query("DELETE FROM equipment WHERE id = :id")
+    suspend fun deleteEquipment(id: Long)
+
+    @Query("DELETE FROM equipment WHERE roomId = :roomId")
+    suspend fun deleteEquipmentForRoom(roomId: Long)
+
+    // Readings that belonged to a deleted room stay on the job, just without a room
+    @Query("UPDATE readings SET roomId = NULL WHERE roomId = :roomId")
+    suspend fun unassignReadingsFromRoom(roomId: Long)
+
+    // Tasks
+    @Query("SELECT * FROM tasks WHERE projectId = :projectId ORDER BY isDone ASC, CASE WHEN dueDate IS NULL THEN 1 ELSE 0 END, dueDate ASC, createdAt ASC")
+    fun getTasksForProject(projectId: Long): Flow<List<TaskEntity>>
+
+    @Insert
+    suspend fun insertTask(task: TaskEntity): Long
+
+    @Update
+    suspend fun updateTask(task: TaskEntity)
+
+    @Query("DELETE FROM tasks WHERE id = :id")
+    suspend fun deleteTask(id: Long)
+
+    // Notes
+    @Query("SELECT * FROM job_notes WHERE projectId = :projectId ORDER BY createdAt DESC")
+    fun getNotesForProject(projectId: Long): Flow<List<JobNoteEntity>>
+
+    @Insert
+    suspend fun insertNote(note: JobNoteEntity): Long
+
+    @Query("DELETE FROM job_notes WHERE id = :id")
+    suspend fun deleteNote(id: Long)
 }
 
 @Dao
@@ -171,9 +322,18 @@ interface EventDao {
         RoomEntity::class,
         ServiceAgentEntity::class,
         AgentLogEntity::class,
-        EventLogEntity::class
+        EventLogEntity::class,
+        LevelEntity::class,
+        MoisturePointEntity::class,
+        EquipmentEntity::class,
+        TaskEntity::class,
+        JobNoteEntity::class,
+        PhotoEntity::class,
+        OutboxOpEntity::class,
+        SyncStateEntity::class,
+        RemoteItemEntity::class
     ],
-    version = 1,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -182,10 +342,84 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun roomDao(): RoomDao
     abstract fun agentDao(): AgentDao
     abstract fun eventDao(): EventDao
+    abstract fun jobDetailDao(): JobDetailDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        /**
+         * v1 -> v2: job detail data (levels, moisture points, equipment, tasks, notes) and new
+         * columns on projects, readings and rooms. Keeps every job already saved on the device.
+         */
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE projects ADD COLUMN dateOfLoss INTEGER")
+                db.execSQL("ALTER TABLE readings ADD COLUMN roomId INTEGER")
+                db.execSQL("ALTER TABLE rooms ADD COLUMN levelId INTEGER")
+                db.execSQL("ALTER TABLE rooms ADD COLUMN ceilingHeightFt REAL NOT NULL DEFAULT 8.0")
+                db.execSQL("ALTER TABLE rooms ADD COLUMN waterCategory INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE rooms ADD COLUMN waterClass INTEGER NOT NULL DEFAULT 2")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `levels` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `name` TEXT NOT NULL, `sortOrder` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `moisture_points` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `roomId` INTEGER NOT NULL, `material` TEXT NOT NULL, " +
+                        "`location` TEXT NOT NULL, `value` REAL NOT NULL, `dryGoal` REAL NOT NULL, " +
+                        "`dateRecorded` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `equipment` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `roomId` INTEGER NOT NULL, `type` TEXT NOT NULL, " +
+                        "`label` TEXT NOT NULL, `startTime` INTEGER NOT NULL, `endTime` INTEGER)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tasks` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `title` TEXT NOT NULL, `isDone` INTEGER NOT NULL, " +
+                        "`dueDate` INTEGER, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `job_notes` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `text` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        /**
+         * v2 -> v3: photos, the sync outbox, per-job sync state, pulled server items, and the
+         * web-app project id on jobs. Keeps everything already saved on the device.
+         */
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE projects ADD COLUMN remoteId TEXT")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `photos` (`id` TEXT NOT NULL, `projectId` INTEGER NOT NULL, " +
+                        "`roomId` INTEGER, `localPath` TEXT NOT NULL, `remoteUrl` TEXT, `caption` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `uploadState` TEXT NOT NULL, `uploadAttempts` INTEGER NOT NULL, " +
+                        "`uploadError` TEXT, PRIMARY KEY(`id`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `outbox_ops` (`seq` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`opId` TEXT NOT NULL, `projectId` INTEGER NOT NULL, `itemId` TEXT NOT NULL, `kind` TEXT NOT NULL, " +
+                        "`opJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_outbox_ops_opId` ON `outbox_ops` (`opId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sync_state` (`projectId` INTEGER NOT NULL, `cursor` INTEGER NOT NULL, " +
+                        "`lastSyncAt` INTEGER, `lastStatus` TEXT NOT NULL, `lastError` TEXT, `conflicts` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`projectId`))"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `remote_items` (`projectId` INTEGER NOT NULL, `id` TEXT NOT NULL, " +
+                        "`kind` TEXT NOT NULL, `parentId` TEXT, `dataJson` TEXT NOT NULL, `rev` INTEGER NOT NULL, " +
+                        "`deleted` INTEGER NOT NULL, `conflict` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`projectId`, `id`))"
+                )
+            }
+        }
 
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -193,7 +427,10 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "restoration_ai_db"
-                ).fallbackToDestructiveMigration().build()
+                )
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .fallbackToDestructiveMigration()
+                    .build()
                 INSTANCE = instance
                 instance
             }

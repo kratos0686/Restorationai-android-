@@ -34,6 +34,13 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+    // Sync backend base URL, e.g. https://your-server.example.com/api/ (trailing slash added if missing).
+    // Set with -PapiBaseUrl=... or API_BASE_URL in .env. Empty means sync is off and every job stays
+    // on this device only (the app works fully offline either way).
+    val apiBaseUrl = (providers.gradleProperty("apiBaseUrl").orNull ?: localEnv["API_BASE_URL"]).orEmpty()
+    buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+    manifestPlaceholders["usesCleartextTraffic"] = "false"
   }
 
   // Release signing only when a keystore is supplied through the environment (e.g. CI).
@@ -68,6 +75,8 @@ android {
       val devKey = localEnv["GEMINI_API_KEY"].orEmpty()
       buildConfigField("String", "GEMINI_API_KEY", "\"$devKey\"")
       buildConfigField("boolean", "DEMO_MODE", (demoModeOverride ?: "true").toBoolean().toString())
+      // Lets a debug build talk to a backend on your LAN over plain http (e.g. http://192.168.1.20:3000/api/).
+      manifestPlaceholders["usesCleartextTraffic"] = "true"
     }
   }
   compileOptions {
@@ -88,10 +97,10 @@ dependencies {
   implementation(platform(libs.firebase.bom))
   // implementation(libs.accompanist.permissions)
   implementation(libs.androidx.activity.compose)
-  // implementation(libs.androidx.camera.camera2)
-  // implementation(libs.androidx.camera.core)
-  // implementation(libs.androidx.camera.lifecycle)
-  // implementation(libs.androidx.camera.view)
+  implementation(libs.androidx.camera.camera2)
+  implementation(libs.androidx.camera.core)
+  implementation(libs.androidx.camera.lifecycle)
+  implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
@@ -99,6 +108,9 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
+  implementation(libs.androidx.exifinterface)
+  implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.mlkit.text.recognition)
   // implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -106,7 +118,7 @@ dependencies {
   // implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  // implementation(libs.coil.compose)
+  implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   implementation(libs.kotlinx.coroutines.android)
@@ -121,6 +133,7 @@ dependencies {
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
+  testImplementation(libs.okhttp.mockwebserver)
   testImplementation(libs.robolectric)
   testImplementation(libs.roborazzi)
   testImplementation(libs.roborazzi.compose)

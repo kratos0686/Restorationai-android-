@@ -1,0 +1,119 @@
+package com.restorationai.android.data
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class JobDetailDatabaseTest {
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private var db: AppDatabase? = null
+
+    @After
+    fun tearDown() {
+        db?.close()
+    }
+
+    /** A v1 database (as shipped before job detail data) must upgrade to the current version without losing jobs. */
+    @Test
+    fun migrationFromV1KeepsSavedJobs() = runBlocking {
+        val name = "migration-test.db"
+        context.deleteDatabase(name)
+        val file = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { v1 ->
+            V1_SCHEMA.forEach { v1.execSQL(it) }
+            v1.execSQL("INSERT INTO projects (id, name, address, latitude, longitude, notes, status, dateCreated) VALUES (1, 'Old job', '1 Main St', 0.0, 0.0, 'intake', 'Active', 1000)")
+            v1.execSQL("INSERT INTO rooms (id, projectId, name, widthFt, heightFt, gridStatusString, floorMaterial, dryGoalGpp) VALUES (1, 1, 'Kitchen', 12, 10, '', 'Tile', 40.0)")
+            v1.execSQL("INSERT INTO readings (id, projectId, type, areaName, temperatureF, relativeHumidity, gpp, dewPointF, vaporPressure, dateRecorded) VALUES (1, 1, 'Ambient', 'Kitchen', 80.0, 50.0, 76.0, 60.0, 0.5, 2000)")
+            v1.version = 1
+        }
+
+        val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .build()
+        db = migrated
+
+        val project = migrated.projectDao().getProjectById(1)
+        assertEquals("Old job", project?.name)
+        assertNull(project?.dateOfLoss)
+
+        val room = migrated.roomDao().getRoomsForProject(1).first().single()
+        assertEquals("Kitchen", room.name)
+        assertNull(room.levelId)
+        assertEquals(8.0, room.ceilingHeightFt, 0.0)
+        assertEquals(1, room.waterCategory)
+        assertEquals(2, room.waterClass)
+
+        val reading = migrated.readingDao().getReadingsForProject(1).first().single()
+        assertNull(reading.roomId)
+
+        assertTrue(migrated.jobDetailDao().getLevelsForProject(1).first().isEmpty())
+
+        // v3: not linked to a web job, and the sync tables exist and are empty
+        assertNull(project?.remoteId)
+        assertTrue(migrated.syncDao().getPendingOps(1, 10).isEmpty())
+        assertTrue(migrated.syncDao().getPhotosForProject(1).first().isEmpty())
+    }
+
+    @Test
+    fun deletingRoomRemovesItsMoistureAndEquipmentButKeepsReadings() = runBlocking {
+        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = memory
+        val repo = RestorationRepository(memory)
+
+        val projectId = repo.createProject(ProjectEntity(name = "Job", address = "", latitude = 0.0, longitude = 0.0, notes = "", status = "Active"))
+        val levelId = repo.addLevel(projectId, "Level 1")
+        val roomId = repo.addRoom(RoomEntity(projectId = projectId, levelId = levelId, name = "Bath", widthFt = 8, heightFt = 6))
+        repo.addMoisturePoint(MoisturePointEntity(projectId = projectId, roomId = roomId, material = "Drywall", location = "N", value = 30.0, dryGoal = 12.0))
+        repo.addEquipment(EquipmentEntity(projectId = projectId, roomId = roomId, type = "Air Mover", label = "A1"))
+        repo.addReading(ReadingEntity(projectId = projectId, roomId = roomId, type = "Ambient", areaName = "Bath", temperatureF = 75.0, relativeHumidity = 60.0, gpp = 80.0, dewPointF = 60.0, vaporPressure = 0.5))
+
+        repo.deleteRoom(roomId)
+
+        assertTrue(repo.getRoomsForProject(projectId).first().isEmpty())
+        assertTrue(repo.getMoisturePointsForProject(projectId).first().isEmpty())
+        assertTrue(repo.getEquipmentForProject(projectId).first().isEmpty())
+        assertNull(repo.getReadingsForProject(projectId).first().single().roomId)
+    }
+
+    @Test
+    fun deletingLevelKeepsItsRooms() = runBlocking {
+        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = memory
+        val repo = RestorationRepository(memory)
+
+        val projectId = repo.createProject(ProjectEntity(name = "Job", address = "", latitude = 0.0, longitude = 0.0, notes = "", status = "Active"))
+        val levelId = repo.addLevel(projectId, "Basement")
+        repo.addRoom(RoomEntity(projectId = projectId, levelId = levelId, name = "Rec room", widthFt = 20, heightFt = 15))
+
+        repo.deleteLevel(levelId)
+
+        assertTrue(repo.getLevelsForProject(projectId).first().isEmpty())
+        assertNull(repo.getRoomsForProject(projectId).first().single().levelId)
+    }
+
+    private companion object {
+        // Tables exactly as Room created them for database version 1.
+        val V1_SCHEMA = listOf(
+            "CREATE TABLE IF NOT EXISTS `projects` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `address` TEXT NOT NULL, `latitude` REAL NOT NULL, `longitude` REAL NOT NULL, `notes` TEXT NOT NULL, `status` TEXT NOT NULL, `dateCreated` INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS `readings` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectId` INTEGER NOT NULL, `type` TEXT NOT NULL, `areaName` TEXT NOT NULL, `temperatureF` REAL NOT NULL, `relativeHumidity` REAL NOT NULL, `gpp` REAL NOT NULL, `dewPointF` REAL NOT NULL, `vaporPressure` REAL NOT NULL, `dateRecorded` INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS `rooms` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectId` INTEGER NOT NULL, `name` TEXT NOT NULL, `widthFt` INTEGER NOT NULL, `heightFt` INTEGER NOT NULL, `gridStatusString` TEXT NOT NULL, `floorMaterial` TEXT NOT NULL, `dryGoalGpp` REAL NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS `service_agents` (`type` TEXT NOT NULL, `name` TEXT NOT NULL, `status` TEXT NOT NULL, `telemetryIntervalMs` INTEGER NOT NULL, `warningThresholdMs` INTEGER NOT NULL, `cpuUsage` REAL NOT NULL, `ramUsageMb` REAL NOT NULL, `latencyMs` INTEGER NOT NULL, `lastRunTimestamp` INTEGER NOT NULL, PRIMARY KEY(`type`))",
+            "CREATE TABLE IF NOT EXISTS `agent_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `agentType` TEXT NOT NULL, `message` TEXT NOT NULL, `isWarning` INTEGER NOT NULL, `timestamp` INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS `event_logs` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `type` TEXT NOT NULL, `message` TEXT NOT NULL, `payload` TEXT NOT NULL, `timestamp` INTEGER NOT NULL)"
+        )
+    }
+}

@@ -5,7 +5,22 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.restorationai.android.BuildConfig
 import com.restorationai.android.data.*
+import com.restorationai.android.sync.ImageCompressor
+import com.restorationai.android.sync.MlKitTextRecognizer
+import com.restorationai.android.sync.SyncScheduler
+import com.restorationai.android.sync.SyncServices
+import com.restorationai.android.sync.core.MeterOcr
+import com.restorationai.android.sync.core.MeterOcrRequest
+import com.restorationai.android.sync.core.MeterReading
+import com.restorationai.android.sync.core.SyncApi
+import com.restorationai.android.sync.core.toReading
+import android.util.Base64
+import android.util.Log
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.withContext
+import java.util.UUID
 import com.restorationai.android.report.ReportPdfExporter
 import com.restorationai.android.report.ReportPdfInput
 import kotlinx.coroutines.delay
@@ -13,10 +28,11 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(FlowPreview::class)
 class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = AppDatabase.getDatabase(application)
-    private val repository = RestorationRepository(db)
+    private val repository = RestorationRepository(db, SyncIds.installId(application))
 
     // State flows
     val projectsList: StateFlow<List<ProjectEntity>> = repository.allProjects
@@ -40,6 +56,36 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     val eventLogsList: StateFlow<List<EventLogEntity>> = repository.allEventLogs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Job detail data for the active project
+    private val _levelsList = MutableStateFlow<List<LevelEntity>>(emptyList())
+    val levelsList: StateFlow<List<LevelEntity>> = _levelsList.asStateFlow()
+
+    private val _moisturePointsList = MutableStateFlow<List<MoisturePointEntity>>(emptyList())
+    val moisturePointsList: StateFlow<List<MoisturePointEntity>> = _moisturePointsList.asStateFlow()
+
+    private val _equipmentList = MutableStateFlow<List<EquipmentEntity>>(emptyList())
+    val equipmentList: StateFlow<List<EquipmentEntity>> = _equipmentList.asStateFlow()
+
+    private val _tasksList = MutableStateFlow<List<TaskEntity>>(emptyList())
+    val tasksList: StateFlow<List<TaskEntity>> = _tasksList.asStateFlow()
+
+    private val _notesList = MutableStateFlow<List<JobNoteEntity>>(emptyList())
+    val notesList: StateFlow<List<JobNoteEntity>> = _notesList.asStateFlow()
+
+    private val _photosList = MutableStateFlow<List<PhotoEntity>>(emptyList())
+    val photosList: StateFlow<List<PhotoEntity>> = _photosList.asStateFlow()
+
+    /** Unsent changes and photos for the active job, and how the last sync went. */
+    private val _pendingOps = MutableStateFlow(0)
+    val pendingOps: StateFlow<Int> = _pendingOps.asStateFlow()
+    private val _pendingPhotos = MutableStateFlow(0)
+    val pendingPhotos: StateFlow<Int> = _pendingPhotos.asStateFlow()
+    private val _syncState = MutableStateFlow<SyncStateEntity?>(null)
+    val syncState: StateFlow<SyncStateEntity?> = _syncState.asStateFlow()
+
+    /** False until API_BASE_URL is set at build time; the UI then shows "saved on this phone". */
+    val syncEnabled: Boolean = SyncServices.enabled
 
     private val _selectedRoom = MutableStateFlow<RoomEntity?>(null)
     val selectedRoom: StateFlow<RoomEntity?> = _selectedRoom.asStateFlow()
@@ -93,8 +139,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearActiveProject() {
         cancelProjectCollectors()
-        _readingsList.value = emptyList()
-        _roomsList.value = emptyList()
+        clearProjectData()
         _activeProject.value = null
         _selectedRoom.value = null
         _generatedReport.value = null
@@ -106,8 +151,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _selectedRoom.value = null
         _generatedReport.value = null
         // Clear the previous job's data right away so it never shows under the new job
-        _readingsList.value = emptyList()
-        _roomsList.value = emptyList()
+        clearProjectData()
 
         // Collect readings and rooms for this project
         projectCollectors = listOf(
@@ -123,8 +167,55 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         _selectedRoom.value = rooms.first()
                     }
                 }
+            },
+            viewModelScope.launch {
+                repository.getLevelsForProject(project.id).collect { _levelsList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getMoisturePointsForProject(project.id).collect { _moisturePointsList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getEquipmentForProject(project.id).collect { _equipmentList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getTasksForProject(project.id).collect { _tasksList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getNotesForProject(project.id).collect { _notesList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getPhotosForProject(project.id).collect { _photosList.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingOps(project.id).collect { _pendingOps.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingPhotos(project.id).collect { _pendingPhotos.value = it }
+            },
+            viewModelScope.launch {
+                repository.observeSyncState(project.id).collect { _syncState.value = it }
+            },
+            // Any save queues outbox work; ask for a sync a moment later so a burst of edits goes in one run.
+            viewModelScope.launch {
+                combine(repository.countPendingOps(project.id), repository.countPendingPhotos(project.id)) { a, b -> a + b }
+                    .debounce(2000)
+                    .collect { pending -> if (pending > 0) SyncScheduler.requestSync(getApplication(), project.id) }
             }
         )
+    }
+
+    private fun clearProjectData() {
+        _readingsList.value = emptyList()
+        _roomsList.value = emptyList()
+        _levelsList.value = emptyList()
+        _moisturePointsList.value = emptyList()
+        _equipmentList.value = emptyList()
+        _tasksList.value = emptyList()
+        _notesList.value = emptyList()
+        _photosList.value = emptyList()
+        _pendingOps.value = 0
+        _pendingPhotos.value = 0
+        _syncState.value = null
     }
 
     private fun cancelProjectCollectors() {
@@ -151,11 +242,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 status = "Active"
             )
             val id = repository.createProject(newProject)
+            val firstLevelId = repository.addLevel(id, "Level 1")
             
             // Auto add a default room for floor planning mapping so the canvas is active immediately
             repository.addRoom(
                 RoomEntity(
                     projectId = id,
+                    levelId = firstLevelId,
                     name = "Entrance Hallway",
                     widthFt = 12,
                     heightFt = 10,
@@ -172,7 +265,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addReading(type: String, areaName: String, tempF: Double, rh: Double) {
+    fun addReading(type: String, areaName: String, tempF: Double, rh: Double, roomId: Long? = null) {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
             val gpp = Psychrometrics.calculateGPP(tempF, rh)
@@ -187,7 +280,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 relativeHumidity = rh,
                 gpp = gpp,
                 dewPointF = dp,
-                vaporPressure = vp
+                vaporPressure = vp,
+                roomId = roomId
             )
             repository.addReading(reading)
         }
@@ -218,6 +312,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             }
             val room = RoomEntity(
                 projectId = projId,
+                levelId = _levelsList.value.firstOrNull()?.id,
                 name = name,
                 widthFt = width,
                 heightFt = height,
@@ -279,6 +374,199 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ==========================================
+    // Job detail operations
+    // ==========================================
+
+    /** Saves edits to the active job (status, date of loss, notes...). */
+    fun updateActiveProject(transform: (ProjectEntity) -> ProjectEntity) {
+        val current = _activeProject.value ?: return
+        val updated = transform(current)
+        _activeProject.value = updated
+        viewModelScope.launch { repository.updateProject(updated) }
+    }
+
+    // ==========================================
+    // Photos, meter scan and sync
+    // ==========================================
+
+    /** Compresses a camera capture (2048 px, 2 MB), saves it under the job and queues the upload. */
+    fun addPhoto(roomId: Long?, capture: File, caption: String = "") {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            try {
+                val id = UUID.randomUUID().toString()
+                val dir = File(getApplication<Application>().filesDir, "photos/$projId").apply { mkdirs() }
+                val saved = withContext(Dispatchers.Default) { ImageCompressor.compress(capture, File(dir, "$id.jpg")) }
+                repository.addPhoto(
+                    PhotoEntity(id = id, projectId = projId, roomId = roomId, localPath = saved.absolutePath, caption = caption.trim())
+                )
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Could not save photo", e)
+            } finally {
+                capture.delete()
+            }
+        }
+    }
+
+    fun deletePhoto(id: String) {
+        viewModelScope.launch { repository.deletePhoto(id) }
+    }
+
+    /**
+     * Reads a meter photo: ML Kit on the phone first, the server's /ai/meter-ocr only when that is
+     * unsure and the phone is online. The result only prefills fields; the tech confirms before saving.
+     */
+    fun scanMeter(image: File, onResult: (MeterReading) -> Unit) {
+        val app = getApplication<Application>()
+        val api = SyncServices.api()
+        val server = if (api == null) null else serverMeterOcr(api)
+        viewModelScope.launch {
+            val reading = try {
+                withContext(Dispatchers.IO) {
+                    // Shrink first: OCR is as good at 2048 px and the upload is smaller.
+                    val small = ImageCompressor.compress(image, File(app.cacheDir, "meter-${System.currentTimeMillis()}.jpg"))
+                    try {
+                        MeterOcr(MlKitTextRecognizer(app), server) { SyncServices.isOnline(app) }.read(small)
+                    } finally {
+                        small.delete()
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Meter scan failed", e)
+                MeterReading.EMPTY
+            } finally {
+                image.delete()
+            }
+            onResult(reading)
+        }
+    }
+
+    /** The backend fallback for meter OCR (POST /ai/meter-ocr). Only used when the phone is unsure and online. */
+    private fun serverMeterOcr(api: SyncApi): suspend (File) -> MeterReading? = { file ->
+        val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+        api.meterOcr(MeterOcrRequest(imageBase64 = b64)).toReading()
+    }
+
+    /** Links the active job to its project id in the web app. Blank unlinks it (stops syncing). */
+    fun linkProject(remoteId: String) {
+        val current = _activeProject.value ?: return
+        val updated = current.copy(remoteId = remoteId.trim().ifEmpty { null })
+        _activeProject.value = updated
+        viewModelScope.launch {
+            repository.updateProject(updated)
+            if (updated.remoteId != null) SyncScheduler.requestSync(getApplication(), updated.id)
+        }
+    }
+
+    fun syncNow() {
+        val project = _activeProject.value ?: return
+        SyncScheduler.requestSync(getApplication(), project.id)
+    }
+
+    fun addLevel(name: String) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch { repository.addLevel(projId, name.trim().ifEmpty { "Level ${_levelsList.value.size + 1}" }) }
+    }
+
+    fun renameLevel(level: LevelEntity, name: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch { repository.updateLevel(level.copy(name = name.trim())) }
+    }
+
+    fun deleteLevel(id: Long) {
+        viewModelScope.launch { repository.deleteLevel(id) }
+    }
+
+    /** Adds a room from the job detail screen with its full dimensions and loss classification. */
+    fun addJobRoom(room: RoomEntity) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            repository.addRoom(
+                room.copy(
+                    id = 0,
+                    projectId = projId,
+                    name = room.name.trim().ifEmpty { "Room" },
+                    widthFt = room.widthFt.coerceAtLeast(1),
+                    heightFt = room.heightFt.coerceAtLeast(1),
+                    ceilingHeightFt = room.ceilingHeightFt.coerceAtLeast(1.0),
+                    floorMaterial = room.floorMaterial.trim().ifEmpty { "Unknown" },
+                    waterCategory = room.waterCategory.coerceIn(1, 3),
+                    waterClass = room.waterClass.coerceIn(1, 4)
+                )
+            )
+        }
+    }
+
+    /** Saves edits to a room's name, level, dimensions, material or classification. */
+    fun updateRoomDetails(room: RoomEntity) {
+        if (_selectedRoom.value?.id == room.id) _selectedRoom.value = room
+        viewModelScope.launch { repository.updateRoom(room) }
+    }
+
+    fun addMoisturePoint(roomId: Long, material: String, location: String, value: Double, dryGoal: Double) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            repository.addMoisturePoint(
+                MoisturePointEntity(
+                    projectId = projId,
+                    roomId = roomId,
+                    material = material.trim().ifEmpty { "Unknown" },
+                    location = location.trim(),
+                    value = value,
+                    dryGoal = dryGoal
+                )
+            )
+        }
+    }
+
+    fun deleteMoisturePoint(id: Long) {
+        viewModelScope.launch { repository.deleteMoisturePoint(id) }
+    }
+
+    fun addEquipment(roomId: Long, type: String, label: String) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            repository.addEquipment(
+                EquipmentEntity(projectId = projId, roomId = roomId, type = type, label = label.trim().ifEmpty { type })
+            )
+        }
+    }
+
+    /** Marks a running machine as removed now. */
+    fun stopEquipment(equipment: EquipmentEntity) {
+        if (equipment.endTime != null) return
+        viewModelScope.launch { repository.updateEquipment(equipment.copy(endTime = System.currentTimeMillis())) }
+    }
+
+    fun deleteEquipment(id: Long) {
+        viewModelScope.launch { repository.deleteEquipment(id) }
+    }
+
+    fun addTask(title: String, dueDate: Long?) {
+        val projId = _activeProject.value?.id ?: return
+        if (title.isBlank()) return
+        viewModelScope.launch { repository.addTask(TaskEntity(projectId = projId, title = title.trim(), dueDate = dueDate)) }
+    }
+
+    fun toggleTask(task: TaskEntity) {
+        viewModelScope.launch { repository.updateTask(task.copy(isDone = !task.isDone)) }
+    }
+
+    fun deleteTask(id: Long) {
+        viewModelScope.launch { repository.deleteTask(id) }
+    }
+
+    fun addNote(text: String) {
+        val projId = _activeProject.value?.id ?: return
+        if (text.isBlank()) return
+        viewModelScope.launch { repository.addNote(JobNoteEntity(projectId = projId, text = text.trim())) }
+    }
+
+    fun deleteNote(id: Long) {
+        viewModelScope.launch { repository.deleteNote(id) }
+    }
+
+    // ==========================================
     // Monitoring Agents operations
     // ==========================================
     fun toggleAgent(type: String) {
@@ -326,6 +614,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     builder.append("- Zone: ${it.areaName}, Type: ${it.type}, Temp: ${it.temperatureF}°F, RH: ${it.relativeHumidity}%, computed GPP: ${String.format("%.1f", it.gpp)}\n")
                 }
             }
+            appendJobDetailSummary(builder)
 
             val response = GeminiClient.generateDailyNarrative(
                 projectName = project.name,
@@ -337,6 +626,33 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             
             _generatedReport.value = response
             _isGeneratingNarrative.value = false
+        }
+    }
+
+    /** Adds rooms, moisture points and equipment for the active job to the AI prompt context. */
+    private fun appendJobDetailSummary(builder: StringBuilder) {
+        val rooms = _roomsList.value
+        if (rooms.isEmpty()) return
+        val levelNames = _levelsList.value.associate { it.id to it.name }
+        val moisture = _moisturePointsList.value
+        val equipment = _equipmentList.value
+        builder.append("\nRooms:\n")
+        rooms.forEach { room ->
+            val area = room.widthFt.toDouble() * room.heightFt
+            builder.append(
+                "- ${room.name} (${levelNames[room.levelId] ?: "no level"}): ${room.widthFt}x${room.heightFt} ft, " +
+                    "${room.ceilingHeightFt} ft ceiling, ${String.format("%.0f", area)} SF, ${room.floorMaterial}, " +
+                    "Category ${room.waterCategory}, Class ${room.waterClass}\n"
+            )
+            moisture.filter { it.roomId == room.id }
+                .groupBy { it.material to it.location }
+                .values.forEach { history ->
+                    val latest = history.maxByOrNull { it.dateRecorded } ?: return@forEach
+                    builder.append("  - Moisture ${latest.material} ${latest.location}: ${latest.value} (goal ${latest.dryGoal}, ${history.size} readings)\n")
+                }
+            equipment.filter { it.roomId == room.id }.forEach { e ->
+                builder.append("  - Equipment ${e.label} ${e.type}: ${if (e.endTime == null) "running" else "removed"}\n")
+            }
         }
     }
 
