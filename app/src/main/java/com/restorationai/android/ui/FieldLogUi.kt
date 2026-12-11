@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -152,7 +153,9 @@ private fun FieldLogReviewDialog(
     var goal by rememberSaveable { mutableStateOf(goalFor(log.roomName, log.material ?: "")?.let(::plain) ?: "") }
     // The goal follows the room and material until the tech types their own.
     var goalTyped by rememberSaveable { mutableStateOf(false) }
-    val keepTask = remember { mutableStateListOf(*log.tasks.map { true }.toTypedArray()) }
+    val keepTask = rememberSaveable(saver = listSaver(save = { it.toList() }, restore = { it.toMutableStateList() })) {
+        log.tasks.map { true }.toMutableStateList()
+    }
     var keepNote by rememberSaveable { mutableStateOf(true) }
 
     val t = temp.toDoubleOrNull()

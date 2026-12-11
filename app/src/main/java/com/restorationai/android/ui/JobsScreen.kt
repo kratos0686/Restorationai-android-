@@ -837,6 +837,7 @@ private fun MoisturePinPlan(
 fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<EquipmentEntity>) {
     val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
+    var placing by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SizingCard(room, equipment.filter { it.endTime == null })
         if (equipment.isEmpty()) {
@@ -882,10 +883,15 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
             fleet = EquipmentFleet.inShop(fleet, placements.map { it.equipment }),
             onDismiss = { adding = false },
             onConfirm = { type, label, unitId, circuit ->
-                viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
-                    if (!placed) Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
+                if (!placing) {
+                    placing = true
+                    viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
+                        placing = false
+                        // On a clash the dialog stays open with what was typed, so the tech can pick another unit.
+                        if (placed) adding = false
+                        else Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
+                    }
                 }
-                adding = false
             }
         )
     }

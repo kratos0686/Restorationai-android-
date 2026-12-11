@@ -582,8 +582,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteMoisturePoint(id) }
     }
 
-    /** Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record. */
-    /** [onResult] gets false when the fleet unit was already placed on a job in the meantime. */
+    /**
+     * Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record.
+     * [onResult] gets false when the fleet unit was already placed on a job in the meantime.
+     */
     fun addEquipment(
         roomId: Long,
         type: String,
@@ -654,12 +656,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    private var addingChecklistSteps = false
+
     /**
      * Adds the standard mitigation steps for the job's worst room category and class,
      * skipping any step already on the task list. Calls back with how many were added.
      */
-    private var addingChecklistSteps = false
-
     fun addChecklistSteps(onDone: (Int) -> Unit = {}) {
         val projId = _activeProject.value?.id ?: return
         if (addingChecklistSteps) return
