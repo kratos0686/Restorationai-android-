@@ -206,7 +206,10 @@ object GeminiClient {
                 .post(body.toString().toRequestBody("application/json".toMediaType()))
                 .build()
             client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext local
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "Field log parse failed with status ${response.code}, reading it on the phone")
+                    return@withContext local
+                }
                 val answer = JSONObject(response.body?.string() ?: return@withContext local)
                     .optJSONArray("candidates")?.optJSONObject(0)
                     ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")

@@ -69,11 +69,15 @@ object FieldLogParser {
         )
     }
 
-    /** The job's room whose name appears in the text; the longest match wins ("Master bath" over "Bath"). */
-    fun matchRoom(text: String, roomNames: List<String>): String? {
-        val lower = text.lowercase(Locale.US)
-        return roomNames.filter { it.isNotBlank() && lower.contains(it.lowercase(Locale.US)) }.maxByOrNull { it.length }
-    }
+    /**
+     * The job's room whose name appears in the text as whole words; the longest match wins ("Master bath"
+     * over "Bath"), and "Bath" is not found inside "bathroom".
+     */
+    fun matchRoom(text: String, roomNames: List<String>): String? =
+        roomNames.filter { name ->
+            name.isNotBlank() &&
+                Regex("""(?<![\p{L}\p{N}])${Regex.escape(name.trim())}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE).containsMatchIn(text)
+        }.maxByOrNull { it.length }
 
     fun tasks(text: String): List<String> =
         text.split(Regex("""[.!?;\n]+(?:\s|$)"""))

@@ -51,6 +51,23 @@ class EquipmentFleetTest {
     }
 
     @Test
+    fun circuitNamesMatchWhateverTheCaseOrSpacing() {
+        val circuits = EquipmentFleet.circuits(listOf(unit(7.0, "Kitchen breaker 4"), unit(7.0, " kitchen  BREAKER 4 ")))
+        assertEquals(1, circuits.size)
+        assertEquals("Kitchen breaker 4", circuits.single().name)
+        assertEquals(EquipmentFleet.Load.NEAR, circuits.single().load)
+    }
+
+    @Test
+    fun circuitWithAnUnknownDrawIsNotCalledOk() {
+        val circuits = EquipmentFleet.circuits(
+            listOf(unit(6.0, "Hall"), unit(0.0, "Hall"), unit(10.0, "Den"), unit(9.0, "Den"), unit(0.0, "Den"))
+        )
+        assertEquals(EquipmentFleet.Load.UNKNOWN, circuits.single { it.name == "Hall" }.load)
+        assertEquals(EquipmentFleet.Load.OVER, circuits.single { it.name == "Den" }.load) // 19 A known is already over
+    }
+
+    @Test
     fun inShopLeavesOutUnitsRunningOnAJob() {
         val fleet = listOf(FleetUnitEntity(id = 1, tag = "D-01", type = "Dehumidifier"), FleetUnitEntity(id = 2, tag = "D-02", type = "Dehumidifier"),
             FleetUnitEntity(id = 3, tag = "A-01", type = "Air Mover"))

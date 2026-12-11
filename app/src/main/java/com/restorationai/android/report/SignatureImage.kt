@@ -38,8 +38,15 @@ object SignatureImage {
             }
         }
         out.parentFile?.mkdirs()
-        FileOutputStream(out).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bitmap.recycle()
+        try {
+            val written = FileOutputStream(out).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (!written) {
+                out.delete()
+                throw java.io.IOException("Could not encode the signature PNG")
+            }
+        } finally {
+            bitmap.recycle()
+        }
         return out
     }
 }

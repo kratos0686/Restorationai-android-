@@ -45,7 +45,15 @@ class MitigationChecklistTest {
     }
 
     @Test
+    fun safetySteps_areRecognisedByTitle() {
+        assertTrue(MitigationChecklist.isSafetyStep(" put on ppe: respirator, gloves, suit and eye protection "))
+        assertFalse(MitigationChecklist.isSafetyStep("Extract standing and pooled water"))
+    }
+
+    @Test
     fun outOfRangeValues_areClamped() {
-        assertTrue(MitigationChecklist.stepsFor(9, 0).isNotEmpty())
+        assertEquals(MitigationChecklist.stepsFor(3, 1), MitigationChecklist.stepsFor(9, 0))
+        assertEquals(MitigationChecklist.stepsFor(1, 4), MitigationChecklist.stepsFor(0, 9))
+        assertEquals(MitigationChecklist.stepsFor(1, 1), MitigationChecklist.stepsFor(0, 0))
     }
 }

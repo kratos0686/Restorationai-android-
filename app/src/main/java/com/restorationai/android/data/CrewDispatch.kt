@@ -74,8 +74,9 @@ object CrewDispatch {
 
     fun canDispatch(crew: CrewEntity): Boolean = crew.status == AVAILABLE
 
+    /** Sends an available crew to a job. A crew that is busy or off duty is returned unchanged. */
     fun dispatch(crew: CrewEntity, projectId: Long, priority: Priority, directive: String, now: Long): CrewEntity =
-        crew.copy(
+        if (!canDispatch(crew)) crew else crew.copy(
             status = DISPATCHED,
             projectId = projectId,
             priority = priority.name,

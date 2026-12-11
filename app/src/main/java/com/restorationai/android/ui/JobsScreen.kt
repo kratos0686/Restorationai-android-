@@ -835,6 +835,7 @@ private fun MoisturePinPlan(
 
 @Composable
 fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<EquipmentEntity>) {
+    val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SizingCard(room, equipment.filter { it.endTime == null })
@@ -881,7 +882,9 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
             fleet = EquipmentFleet.inShop(fleet, placements.map { it.equipment }),
             onDismiss = { adding = false },
             onConfirm = { type, label, unitId, circuit ->
-                viewModel.addEquipment(room.id, type, label, unitId, circuit)
+                viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
+                    if (!placed) Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
+                }
                 adding = false
             }
         )
@@ -938,8 +941,11 @@ private fun TasksSection(viewModel: AppViewModel, tasks: List<TaskEntity>) {
                         Text("IICRC mitigation steps", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Text(
                             if (missingSteps.isEmpty()) "All steps for Cat $jobCat, Class $jobClass are on the list."
-                            else "${missingSteps.size} steps for Cat $jobCat, Class $jobClass (worst room) aren't on the list yet.",
-                            color = SlateTextSecondary,
+                            else "${missingSteps.size} steps for Cat $jobCat, Class $jobClass (worst room) aren't on the list yet" +
+                                missingSteps.count { MitigationChecklist.isSafetyStep(it) }.let { n ->
+                                    if (n == 0) "." else ", including $n safety ${if (n == 1) "step" else "steps"}."
+                                },
+                            color = if (missingSteps.any { MitigationChecklist.isSafetyStep(it) }) WarningYellow else SlateTextSecondary,
                             fontSize = 11.sp
                         )
                     }
@@ -1727,6 +1733,7 @@ private val SIGN_PURPOSES = listOf("Work authorization", "Completion sign-off")
 
 @Composable
 private fun SignOffCard(viewModel: AppViewModel) {
+    val context = LocalContext.current
     val signatures by viewModel.signaturesList.collectAsStateWithLifecycle()
     var signing by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<SignatureEntity?>(null) }
@@ -1761,7 +1768,9 @@ private fun SignOffCard(viewModel: AppViewModel) {
         SignaturePadDialog(
             onDismiss = { signing = false },
             onSave = { name, role, purpose, strokes, w, h ->
-                viewModel.addSignature(name, role, purpose, strokes, w, h)
+                viewModel.addSignature(name, role, purpose, strokes, w, h) { saved ->
+                    if (!saved) Toast.makeText(context, "The signature didn't save. Please ask them to sign again.", Toast.LENGTH_LONG).show()
+                }
                 signing = false
             }
         )

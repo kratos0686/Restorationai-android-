@@ -338,7 +338,7 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         id
     }
 
-    suspend fun updateProject(project: ProjectEntity) = withContext(Dispatchers.IO) {
+    suspend fun updateProject(project: ProjectEntity) = db.withTransaction {
         projectDao.updateProject(project)
         // A finished job frees the crews that were on it.
         if (project.status == "Completed") crewDao.releaseFromProject(project.id, System.currentTimeMillis())
@@ -512,7 +512,13 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         withContext(Dispatchers.IO) { java.io.File(photo.localPath).delete() }
     }
 
-    suspend fun addEquipment(equipment: EquipmentEntity): Long = withContext(Dispatchers.IO) {
+    /**
+     * Places a machine. Returns -1 and places nothing when it is a fleet unit that is already running
+     * on a job, so one physical unit can't be on two jobs at once.
+     */
+    suspend fun addEquipment(equipment: EquipmentEntity): Long = db.withTransaction {
+        val unitId = equipment.fleetUnitId
+        if (unitId != null && fleetDao.countRunning(unitId) > 0) return@withTransaction -1L
         val id = jobDao.insertEquipment(equipment)
         eventDao.insertEventLog(
             EventLogEntity(
@@ -536,6 +542,20 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         jobDao.insertTask(task)
     }
 
+    /** Adds the titles the job doesn't already have (case ignored), in order. Returns how many were added. */
+    suspend fun addMissingTasks(projectId: Long, titles: List<String>, createdAt: Long): Int = db.withTransaction {
+        val have = jobDao.getTaskTitles(projectId).map { it.trim().lowercase() }.toMutableSet()
+        var added = 0
+        titles.forEach { title ->
+            if (have.add(title.trim().lowercase())) {
+                // createdAt keeps the steps in phase order on the list
+                jobDao.insertTask(TaskEntity(projectId = projectId, title = title, createdAt = createdAt + added))
+                added++
+            }
+        }
+        added
+    }
+
     suspend fun updateTask(task: TaskEntity) = withContext(Dispatchers.IO) {
         jobDao.updateTask(task)
     }
@@ -554,18 +574,15 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
 
     fun getSignaturesForProject(projectId: Long): Flow<List<SignatureEntity>> = jobDao.getSignaturesForProject(projectId)
 
-    suspend fun getSignaturesOnce(projectId: Long): List<SignatureEntity> = withContext(Dispatchers.IO) {
-        jobDao.getSignaturesOnce(projectId)
-    }
-
     suspend fun addSignature(signature: SignatureEntity): Long = withContext(Dispatchers.IO) {
         jobDao.insertSignature(signature)
     }
 
-    /** Deletes the sign-off and its PNG. */
+    /** Deletes the sign-off, then its PNG, so a failed delete never leaves a sign-off without its image. */
     suspend fun deleteSignature(id: Long) = withContext(Dispatchers.IO) {
-        jobDao.getSignature(id)?.let { java.io.File(it.imagePath).delete() }
+        val path = jobDao.getSignature(id)?.imagePath
         jobDao.deleteSignature(id)
+        path?.let { java.io.File(it).delete() }
     }
 
     // ==========================================

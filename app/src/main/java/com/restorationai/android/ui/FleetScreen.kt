@@ -36,6 +36,7 @@ fun FleetScreen(viewModel: AppViewModel) {
     var editing by remember { mutableStateOf<FleetUnitEntity?>(null) }
     var confirmDelete by remember { mutableStateOf<FleetUnitEntity?>(null) }
     var typeFilter by remember { mutableStateOf("All") }
+    LaunchedEffect(fleet) { if (typeFilter != "All" && fleet.none { it.type == typeFilter }) typeFilter = "All" }
 
     val now = System.currentTimeMillis()
     val byUnit: Map<Long, Placement> = placements.filter { it.equipment.fleetUnitId != null }.associateBy { it.equipment.fleetUnitId!! }
@@ -163,7 +164,9 @@ private fun FleetUnitDialog(initial: FleetUnitEntity, onDismiss: () -> Unit, onS
     var notes by remember { mutableStateOf(initial.notes) }
     val ampsValue = amps.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
     val rateValue = rate.trim().replace("$", "").takeIf { it.isNotEmpty() }?.toDoubleOrNull()
-    val valid = tag.isNotBlank() && (amps.isBlank() || ampsValue != null) && (rate.isBlank() || rateValue != null)
+    val ampsOk = amps.isBlank() || (ampsValue != null && ampsValue in 0.0..MAX_AMPS)
+    val rateOk = rate.isBlank() || (rateValue != null && rateValue in 0.0..MAX_DAY_RATE)
+    val valid = tag.isNotBlank() && ampsOk && rateOk
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -201,4 +204,9 @@ private fun FleetUnitDialog(initial: FleetUnitEntity, onDismiss: () -> Unit, onS
     )
 }
 
-private fun num(v: Double): String = if (v % 1.0 == 0.0) String.format(Locale.US, "%.0f", v) else String.format(Locale.US, "%.1f", v)
+// Same limits as the web app's fleet rules.
+private const val MAX_AMPS = 50.0
+private const val MAX_DAY_RATE = 5000.0
+
+/** Up to two decimals with trailing zeros dropped, so editing a unit never rounds its stored amps or rate. */
+private fun num(v: Double): String = String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')

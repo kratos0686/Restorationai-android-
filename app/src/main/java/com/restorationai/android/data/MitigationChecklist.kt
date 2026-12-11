@@ -45,6 +45,10 @@ object MitigationChecklist {
     fun jobCategoryAndClass(rooms: List<RoomEntity>): Pair<Int, Int> =
         (rooms.maxOfOrNull { it.waterCategory } ?: 1) to (rooms.maxOfOrNull { it.waterClass } ?: 1)
 
+    /** True when this title is one of the steps marked safety-critical (hazards, PPE, containment, tear-out). */
+    fun isSafetyStep(title: String): Boolean =
+        STEPS.any { it.safetyCritical && it.title.equals(title.trim(), ignoreCase = true) }
+
     /** Step titles from [stepsFor] that aren't already on the job's task list. */
     fun missingTitles(category: Int, waterClass: Int, existingTitles: Collection<String>): List<String> {
         val have = existingTitles.map { it.trim().lowercase() }.toSet()

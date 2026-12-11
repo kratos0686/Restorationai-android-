@@ -13,7 +13,10 @@ import kotlin.math.max
  * - HEPA air scrubber: 6 air changes an hour, so CFM = volume x 6 / 60.
  *   Suggested for Category 2 and 3 water, where containment is expected.
  *
- * Ported from the web app's utils/equipmentSizing.ts.
+ * Ported from the web app's src/utils/equipmentSizing.ts (removed with web/; still in git history).
+ * The constants come from the LGR dehumidifier sizing chart and IICRC S500 air mover guidance above,
+ * which is where to check them. The web version raised any ceiling under 6 ft to 6 ft; here the
+ * entered height is used, so a crawlspace isn't sized as a full room.
  */
 object EquipmentSizing {
 
@@ -66,7 +69,7 @@ object EquipmentSizing {
         scrubberCfmRating: Int = DEFAULT_SCRUBBER_CFM
     ): Result {
         val floor = max(1.0, widthFt * lengthFt)
-        val height = max(6.0, ceilingHeightFt)
+        val height = max(1.0, ceilingHeightFt)
         val cubicFeet = floor * height
         val factor = classFactor(waterClass)
         val requiredPpd = ceil(cubicFeet / factor).toInt()

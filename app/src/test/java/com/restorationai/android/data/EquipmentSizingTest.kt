@@ -44,6 +44,32 @@ class EquipmentSizingTest {
     }
 
     @Test
+    fun lowCeiling_usesTheEnteredHeight() {
+        // 20 x 30 crawlspace, 3 ft: 1800 CF; Class 3 factor 40 -> 45 PPD
+        val r = EquipmentSizing.calculate(20.0, 30.0, 3.0, waterClass = 3, waterCategory = 1)
+        assertEquals(1800.0, r.cubicFeet, 0.01)
+        assertEquals(45, r.requiredPpd)
+    }
+
+    @Test
+    fun class4_isMarkedSpecialtyDrying() {
+        assertTrue(EquipmentSizing.calculate(10.0, 10.0, 8.0, waterClass = 4, waterCategory = 1).specialtyDrying)
+        assertFalse(EquipmentSizing.calculate(10.0, 10.0, 8.0, waterClass = 3, waterCategory = 1).specialtyDrying)
+    }
+
+    @Test
+    fun forRoom_usesWidthLengthCeilingAndWaterRating() {
+        val room = RoomEntity(projectId = 1, name = "Den", widthFt = 12, heightFt = 15, ceilingHeightFt = 8.0, waterCategory = 3, waterClass = 2)
+        assertEquals(EquipmentSizing.calculate(12.0, 15.0, 8.0, waterClass = 2, waterCategory = 3), EquipmentSizing.forRoom(room))
+    }
+
+    @Test
+    fun summary_usesSingularWordsForOneUnit() {
+        val r = EquipmentSizing.calculate(3.0, 3.0, 8.0, waterClass = 1, waterCategory = 2)
+        assertEquals("1 dehu (1 PPD), 1 air mover, 1 scrubber (8 CFM at 6 ACH)", r.summary())
+    }
+
+    @Test
     fun tinyRoom_stillGetsOneOfEach() {
         val r = EquipmentSizing.calculate(3.0, 3.0, 8.0, waterClass = 1, waterCategory = 1)
         assertEquals(1, r.dehumidifiers)

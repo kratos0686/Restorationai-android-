@@ -48,8 +48,9 @@ object MoisturePins {
     fun spots(points: List<MoisturePointEntity>): List<Spot> =
         points.groupBy { Triple(it.roomId, it.material, it.location) }
             .values
-            .map { group -> group.sortedByDescending { it.dateRecorded } }
-            .sortedBy { history -> history.minOf { it.dateRecorded } }
+            // Newest first; the saved id breaks ties between readings taken in the same millisecond.
+            .map { group -> group.sortedWith(compareByDescending<MoisturePointEntity> { it.dateRecorded }.thenByDescending { it.id }) }
+            .sortedWith(compareBy({ history -> history.last().dateRecorded }, { history -> history.last().id }))
             .mapIndexed { i, history ->
                 val placed = history.firstOrNull { it.pinX != null && it.pinY != null }
                 Spot(

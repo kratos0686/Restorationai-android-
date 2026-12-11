@@ -583,11 +583,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record. */
-    fun addEquipment(roomId: Long, type: String, label: String, fleetUnitId: Long? = null, circuit: String = "") {
+    /** [onResult] gets false when the fleet unit was already placed on a job in the meantime. */
+    fun addEquipment(
+        roomId: Long,
+        type: String,
+        label: String,
+        fleetUnitId: Long? = null,
+        circuit: String = "",
+        onResult: (Boolean) -> Unit = {}
+    ) {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
             val unit = fleetUnitId?.let { repository.getFleetUnit(it) }
-            repository.addEquipment(
+            val id = repository.addEquipment(
                 EquipmentEntity(
                     projectId = projId,
                     roomId = roomId,
@@ -599,6 +607,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     dailyRate = unit?.dailyRate ?: 0.0
                 )
             )
+            onResult(id >= 0)
         }
     }
 
@@ -649,17 +658,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
      * Adds the standard mitigation steps for the job's worst room category and class,
      * skipping any step already on the task list. Calls back with how many were added.
      */
+    private var addingChecklistSteps = false
+
     fun addChecklistSteps(onDone: (Int) -> Unit = {}) {
         val projId = _activeProject.value?.id ?: return
+        if (addingChecklistSteps) return
         val (category, waterClass) = MitigationChecklist.jobCategoryAndClass(_roomsList.value.filter { it.projectId == projId })
-        val missing = MitigationChecklist.missingTitles(category, waterClass, _tasksList.value.map { it.title })
+        val titles = MitigationChecklist.stepsFor(category, waterClass).map { it.title }
+        addingChecklistSteps = true
         viewModelScope.launch {
-            val base = System.currentTimeMillis()
-            missing.forEachIndexed { i, title ->
-                // createdAt keeps the steps in phase order on the list
-                repository.addTask(TaskEntity(projectId = projId, title = title, createdAt = base + i))
+            try {
+                // The repository checks the saved list again, so a second tap can't add the steps twice.
+                onDone(repository.addMissingTasks(projId, titles, System.currentTimeMillis()))
+            } finally {
+                addingChecklistSteps = false
             }
-            onDone(missing.size)
         }
     }
 
@@ -670,7 +683,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         purpose: String,
         strokes: List<com.restorationai.android.report.SignatureStroke>,
         widthPx: Int,
-        heightPx: Int
+        heightPx: Int,
+        onResult: (Boolean) -> Unit = {}
     ) {
         val projId = _activeProject.value?.id ?: return
         if (signerName.isBlank() || strokes.none { it.isNotEmpty() }) return
@@ -691,8 +705,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         imagePath = file.absolutePath
                     )
                 )
+                onResult(true)
             } catch (e: Exception) {
                 Log.e("AppViewModel", "Could not save signature", e)
+                onResult(false)
             }
         }
     }

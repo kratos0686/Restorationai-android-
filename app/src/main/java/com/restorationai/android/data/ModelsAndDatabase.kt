@@ -94,7 +94,8 @@ data class EquipmentEntity(
     val label: String, // asset tag or short name, e.g. "A1"
     val startTime: Long = System.currentTimeMillis(),
     val endTime: Long? = null,
-    // Added in DB v7, copied from the fleet unit when placed (0 / "" when not known).
+    // Added in DB v7, copied from the fleet unit when placed. fleetUnitId is null for a machine not from
+    // the fleet; circuit, ampDraw and dailyRate are "" / 0 when not known.
     val fleetUnitId: Long? = null,
     val circuit: String = "",
     val ampDraw: Double = 0.0,
@@ -283,6 +284,9 @@ interface JobDetailDao {
 
     @Insert
     suspend fun insertTask(task: TaskEntity): Long
+
+    @Query("SELECT title FROM tasks WHERE projectId = :projectId")
+    suspend fun getTaskTitles(projectId: Long): List<String>
 
     @Update
     suspend fun updateTask(task: TaskEntity)

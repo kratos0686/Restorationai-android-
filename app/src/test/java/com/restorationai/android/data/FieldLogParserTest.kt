@@ -72,6 +72,19 @@ class FieldLogParserTest {
     }
 
     @Test
+    fun roomNamesMatchWholeWordsOnly() {
+        assertNull(FieldLogParser.matchRoom("guest bathroom ceiling", listOf("Bath")))
+        assertEquals("Bath", FieldLogParser.matchRoom("hall bath, 70 F", listOf("Bath", "Kitchen")))
+        assertEquals("Master bath", FieldLogParser.matchRoom("MASTER BATH floor", rooms))
+    }
+
+    @Test
+    fun moistureBarrierThicknessIsNotAReading() {
+        assertNull(FieldLogParser.parse("Laid moisture barrier 6 mil in the crawlspace", rooms).mc)
+        assertEquals(17.5, FieldLogParser.parse("sill plate moisture 17.5", rooms).mc!!, 0.0)
+    }
+
+    @Test
     fun badGeminiAnswerFallsBack() {
         assertNull(FieldLogParser.fromGeminiJson("not json", rooms))
     }

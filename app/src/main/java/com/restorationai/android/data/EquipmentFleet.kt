@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
+import java.util.Locale
 import kotlin.math.ceil
 
 /**
@@ -61,6 +62,9 @@ interface FleetDao {
             "WHERE e.endTime IS NULL ORDER BY e.startTime ASC"
     )
     fun getRunningPlacements(): Flow<List<Placement>>
+
+    @Query("SELECT COUNT(*) FROM equipment WHERE fleetUnitId = :unitId AND endTime IS NULL")
+    suspend fun countRunning(unitId: Long): Int
 }
 
 /** Circuit load and rental math. Pure functions, so they are easy to test. */
@@ -92,21 +96,31 @@ object EquipmentFleet {
     /** What the running machines add per day. */
     fun dailyRate(equipment: List<EquipmentEntity>): Double = equipment.filter { it.endTime == null }.sumOf { it.dailyRate }
 
-    /** Running machines grouped by circuit, worst load first. Units on no named circuit are grouped and not judged. */
+    /**
+     * Running machines grouped by circuit, worst load first. Names match whatever the case or spacing
+     * ("Kitchen  4" and "kitchen 4" are one breaker), shown as first typed. Units on no named circuit are
+     * grouped and not judged. A circuit with a unit of unknown draw is UNKNOWN unless the known draw
+     * alone is already over the breaker.
+     */
     fun circuits(equipment: List<EquipmentEntity>): List<Circuit> =
         equipment.filter { it.endTime == null }
-            .groupBy { it.circuit.trim().ifEmpty { NO_CIRCUIT } }
-            .map { (name, units) ->
+            .groupBy { circuitKey(it.circuit) }
+            .map { (key, units) ->
+                val name = if (key.isEmpty()) NO_CIRCUIT else units.first().circuit.trim().replace(Regex("\\s+"), " ")
                 val amps = units.sumOf { it.ampDraw }
+                val unknown = units.count { it.ampDraw <= 0.0 }
                 val load = when {
-                    name == NO_CIRCUIT -> Load.UNKNOWN
+                    key.isEmpty() -> Load.UNKNOWN
                     amps > BREAKER_AMPS -> Load.OVER
+                    unknown > 0 -> Load.UNKNOWN
                     amps > CONTINUOUS_LIMIT_AMPS -> Load.NEAR
                     else -> Load.OK
                 }
-                Circuit(name, amps, units.size, units.count { it.ampDraw <= 0.0 }, load)
+                Circuit(name, amps, units.size, unknown, load)
             }
             .sortedWith(compareBy<Circuit>({ severity(it.load) }, { -it.amps }))
+
+    private fun circuitKey(circuit: String): String = circuit.trim().replace(Regex("\\s+"), " ").lowercase(Locale.US)
 
     private fun severity(load: Load): Int = when (load) {
         Load.OVER -> 0

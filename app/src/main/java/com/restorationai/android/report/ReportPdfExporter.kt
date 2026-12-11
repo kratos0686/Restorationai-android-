@@ -307,15 +307,20 @@ object ReportPdfExporter {
             sectionHeading("Rooms and moisture map")
             input.rooms.forEach { room ->
                 val spots = MoisturePins.spots(input.moisturePoints.filter { it.roomId == room.id })
-                val mapText = if (spots.isNotEmpty()) {
-                    val c = MoisturePins.counts(spots)
-                    "${spots.size} moisture spots (${c[MoisturePins.Status.WET]} wet, " +
-                        "${c[MoisturePins.Status.DRYING]} drying, ${c[MoisturePins.Status.DRY]} dry)"
-                } else {
-                    val cells = room.gridStatusString.split(";").filter { it.contains(":") }
-                    val wet = cells.count { it.substringAfter(":").equals("WET", ignoreCase = true) }
-                    val dry = cells.count { it.substringAfter(":").equals("DRY", ignoreCase = true) }
-                    if (cells.isEmpty()) "no moisture points mapped" else "$wet wet / $dry dry points mapped"
+                // Rooms from before pins can still hold the old grid's marks; report those too.
+                val cells = room.gridStatusString.split(";").filter { it.contains(":") }
+                val wet = cells.count { it.substringAfter(":").equals("WET", ignoreCase = true) }
+                val dry = cells.count { it.substringAfter(":").equals("DRY", ignoreCase = true) }
+                val gridText = "$wet wet / $dry dry points mapped"
+                val mapText = when {
+                    spots.isNotEmpty() -> {
+                        val c = MoisturePins.counts(spots)
+                        "${spots.size} moisture spots (${c[MoisturePins.Status.WET]} wet, " +
+                            "${c[MoisturePins.Status.DRYING]} drying, ${c[MoisturePins.Status.DRY]} dry)" +
+                            if (cells.isNotEmpty()) "; earlier grid: $gridText" else ""
+                    }
+                    cells.isEmpty() -> "no moisture points mapped"
+                    else -> gridText
                 }
                 val sizing = EquipmentSizing.forRoom(room).summary()
                 writeWrapped(

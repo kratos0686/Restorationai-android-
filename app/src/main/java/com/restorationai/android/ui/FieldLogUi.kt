@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -39,9 +41,9 @@ internal fun FieldLogCard(viewModel: AppViewModel) {
     val context = LocalContext.current
     val rooms by viewModel.roomsList.collectAsStateWithLifecycle()
     val points by viewModel.moisturePointsList.collectAsStateWithLifecycle()
-    var transcript by remember { mutableStateOf("") }
+    var transcript by rememberSaveable { mutableStateOf("") }
     var reading by remember { mutableStateOf(false) }
-    var review by remember { mutableStateOf<FieldLog?>(null) }
+    var review by rememberSaveable(stateSaver = FieldLogSaver) { mutableStateOf<FieldLog?>(null) }
 
     val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == Activity.RESULT_OK) {
@@ -141,24 +143,29 @@ private fun FieldLogReviewDialog(
     onSave: (FieldLog, String?, Double?, Boolean) -> Unit
 ) {
     val none = "No room"
-    var room by remember { mutableStateOf(log.roomName ?: none) }
-    var temp by remember { mutableStateOf(log.tempF?.let(::plain) ?: "") }
-    var rh by remember { mutableStateOf(log.rh?.let(::plain) ?: "") }
-    var mc by remember { mutableStateOf(log.mc?.let(::plain) ?: "") }
-    var material by remember { mutableStateOf(log.material ?: "") }
-    var location by remember { mutableStateOf(log.location ?: "") }
-    var goal by remember { mutableStateOf(goalFor(log.roomName, log.material ?: "")?.let(::plain) ?: "") }
+    var room by rememberSaveable { mutableStateOf(log.roomName ?: none) }
+    var temp by rememberSaveable { mutableStateOf(log.tempF?.let(::plain) ?: "") }
+    var rh by rememberSaveable { mutableStateOf(log.rh?.let(::plain) ?: "") }
+    var mc by rememberSaveable { mutableStateOf(log.mc?.let(::plain) ?: "") }
+    var material by rememberSaveable { mutableStateOf(log.material ?: "") }
+    var location by rememberSaveable { mutableStateOf(log.location ?: "") }
+    var goal by rememberSaveable { mutableStateOf(goalFor(log.roomName, log.material ?: "")?.let(::plain) ?: "") }
+    // The goal follows the room and material until the tech types their own.
+    var goalTyped by rememberSaveable { mutableStateOf(false) }
     val keepTask = remember { mutableStateListOf(*log.tasks.map { true }.toTypedArray()) }
-    var keepNote by remember { mutableStateOf(true) }
+    var keepNote by rememberSaveable { mutableStateOf(true) }
 
     val t = temp.toDoubleOrNull()
     val h = rh.toDoubleOrNull()
     val m = mc.toDoubleOrNull()
     val g = goal.toDoubleOrNull()
     val pickedRoom = room.takeIf { it != none }
-    val airOk = t != null && h != null && h in 0.0..100.0
+    LaunchedEffect(pickedRoom, material) {
+        if (!goalTyped) goal = goalFor(pickedRoom, material.trim())?.let(::plain) ?: ""
+    }
+    val airOk = t != null && h != null && t in 32.0..140.0 && h in 0.0..100.0
     val airHalf = (temp.isNotBlank() || rh.isNotBlank()) && !airOk
-    val moistureOk = m != null && g != null && pickedRoom != null
+    val moistureOk = m != null && g != null && m in 0.0..100.0 && g in 0.0..100.0 && pickedRoom != null
     val moistureHalf = mc.isNotBlank() && !moistureOk
     val tasks = log.tasks.filterIndexed { i, _ -> keepTask.getOrElse(i) { false } }
     val canSave = airOk || moistureOk || tasks.isNotEmpty() || keepNote
@@ -177,15 +184,15 @@ private fun FieldLogReviewDialog(
                     DarkTextField(temp, { temp = it }, "Temp °F", Modifier.weight(1f), KeyboardType.Decimal)
                     DarkTextField(rh, { rh = it }, "RH %", Modifier.weight(1f), KeyboardType.Decimal)
                 }
-                if (airHalf) Text("Needs both temp and RH to save the air reading.", color = WarningYellow, fontSize = 11.sp)
+                if (airHalf) Text("Needs temp (32 to 140 °F) and RH (0 to 100%) to save the air reading.", color = WarningYellow, fontSize = 11.sp)
                 Text("Moisture reading", color = Color.White, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     DarkTextField(mc, { mc = it }, "MC %", Modifier.weight(1f), KeyboardType.Decimal)
-                    DarkTextField(goal, { goal = it }, "Dry goal %", Modifier.weight(1f), KeyboardType.Decimal)
+                    DarkTextField(goal, { goal = it; goalTyped = true }, "Dry goal %", Modifier.weight(1f), KeyboardType.Decimal)
                 }
                 DarkTextField(material, { material = it }, "Material", Modifier.fillMaxWidth())
                 DarkTextField(location, { location = it }, "Where (e.g. North wall)", Modifier.fillMaxWidth())
-                if (moistureHalf) Text("Needs a room and a dry goal to save the moisture reading.", color = WarningYellow, fontSize = 11.sp)
+                if (moistureHalf) Text("Needs a room, MC and a dry goal (0 to 100%) to save the moisture reading.", color = WarningYellow, fontSize = 11.sp)
                 if (log.tasks.isNotEmpty()) {
                     Text("To-dos", color = Color.White, fontSize = 12.sp)
                     log.tasks.forEachIndexed { i, task ->
@@ -224,3 +231,24 @@ private fun FieldLogReviewDialog(
 }
 
 private fun plain(v: Double): String = if (v % 1.0 == 0.0) String.format(Locale.US, "%.0f", v) else v.toString()
+
+/** Keeps a log that is waiting for review across rotation. */
+private val FieldLogSaver = Saver<FieldLog?, Any>(
+    save = { log ->
+        log?.let { arrayListOf<Any?>(it.roomName, it.tempF, it.rh, it.mc, it.material, it.location, ArrayList(it.tasks), it.readByGemini) }
+    },
+    restore = { saved ->
+        @Suppress("UNCHECKED_CAST")
+        val v = saved as List<Any?>
+        FieldLog(
+            roomName = v[0] as String?,
+            tempF = v[1] as Double?,
+            rh = v[2] as Double?,
+            mc = v[3] as Double?,
+            material = v[4] as String?,
+            location = v[5] as String?,
+            tasks = (v[6] as List<*>).map { it as String },
+            readByGemini = v[7] as Boolean
+        )
+    }
+)
