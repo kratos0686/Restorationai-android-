@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -668,30 +669,37 @@ private fun ReadingsTable(readings: List<ReadingEntity>, dryGoalGpp: Double? = n
 
 @Composable
 fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<MoisturePointEntity>) {
-    var dialogFor by remember { mutableStateOf<MoisturePointEntity?>(null) }
+    // A new reading: either at an existing spot (same material and location), or a new spot dropped on the plan.
+    var readingAt by remember { mutableStateOf<MoisturePins.Spot?>(null) }
+    var dropAt by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var adding by remember { mutableStateOf(false) }
+    val spots = remember(points) { MoisturePins.spots(points) }
 
-    Column {
-        if (points.isEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MoisturePinPlan(
+            room = room,
+            spots = spots,
+            onDrop = { x, y -> dropAt = x to y },
+            onPinTap = { readingAt = it }
+        )
+        if (spots.isEmpty()) {
             Text("No moisture points logged in this room yet.", color = SlateTextSecondary, fontSize = 12.sp)
         } else {
-            // One row per marked spot (material + location) showing the latest value, with older values underneath.
-            val bySpot = points.groupBy { it.material to it.location }
-            TableHeader(listOf("Material", "Location", "Value", "Goal"), trailingSpace = true)
-            bySpot.forEach { (_, history) ->
-                val sorted = history.sortedByDescending { it.dateRecorded }
-                val latest = sorted.first()
-                val dry = latest.value <= latest.dryGoal
+            // One row per marked spot showing the latest value, with older values underneath.
+            TableHeader(listOf("Pin", "Material", "Location", "Value", "Goal"), trailingSpace = true)
+            spots.forEach { spot ->
+                val latest = spot.latest
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Cell("#${spot.number}", if (spot.isPinned) pinColor(spot.status) else SlateTextSecondary)
                     Cell(latest.material)
                     Cell(latest.location.ifEmpty { "-" })
-                    Cell(fmt(latest.value), if (dry) CyberTeal else ElectricAmber)
+                    Cell(fmt(latest.value), pinColor(spot.status))
                     Cell(fmt(latest.dryGoal))
-                    IconButton(onClick = { dialogFor = latest }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Add, contentDescription = "New reading at this spot", tint = CyanAccent, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = { readingAt = spot }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Add, contentDescription = "New reading at pin ${spot.number}", tint = CyanAccent, modifier = Modifier.size(16.dp))
                     }
                 }
-                sorted.forEach { p ->
+                spot.history.forEach { p ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
                         Text("${formatDateTime(p.dateRecorded)}: ${fmt(p.value)}", color = SlateTextSecondary, fontSize = 10.sp, modifier = Modifier.weight(1f))
                         DeleteIcon("Delete moisture reading") { viewModel.deleteMoisturePoint(p.id) }
@@ -701,23 +709,123 @@ fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<Mois
         }
         TextButton(onClick = { adding = true }) {
             Icon(Icons.Default.Add, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
-            Text("Add moisture point", color = CyanAccent)
+            Text("Add moisture point without a pin", color = CyanAccent)
         }
     }
 
-    if (adding || dialogFor != null) {
-        val prefill = dialogFor
+    if (adding || readingAt != null || dropAt != null) {
+        val spot = readingAt
+        val drop = dropAt
         MoisturePointDialog(
             onScanMeter = viewModel::scanMeter,
-            initialMaterial = prefill?.material ?: room.floorMaterial,
-            initialLocation = prefill?.location ?: "",
-            initialGoal = prefill?.dryGoal,
-            onDismiss = { adding = false; dialogFor = null },
+            title = when {
+                spot != null -> "Reading at pin #${spot.number}"
+                drop != null -> "New moisture pin"
+                else -> "Moisture reading"
+            },
+            initialMaterial = spot?.material ?: room.floorMaterial,
+            initialLocation = spot?.location ?: "",
+            initialGoal = spot?.latest?.dryGoal,
+            onDismiss = { adding = false; readingAt = null; dropAt = null },
             onConfirm = { material, location, value, goal ->
-                viewModel.addMoisturePoint(room.id, material, location, value, goal)
+                // A re-read keeps the spot's pin where it is; a drop places a new one.
+                val x = drop?.first ?: spot?.x
+                val y = drop?.second ?: spot?.y
+                viewModel.addMoisturePoint(room.id, material, location, value, goal, x, y)
                 adding = false
-                dialogFor = null
+                readingAt = null
+                dropAt = null
             }
+        )
+    }
+}
+
+private fun pinColor(status: MoisturePins.Status): Color = when (status) {
+    MoisturePins.Status.WET -> RedAlert
+    MoisturePins.Status.DRYING -> ElectricAmber
+    MoisturePins.Status.DRY -> CyberTeal
+}
+
+/**
+ * The room drawn to scale (width across, length down) with a 1, 2 or 5 ft grid and numbered pins.
+ * Tap empty floor to drop a pin; tap a pin to log a new reading there.
+ */
+@Composable
+private fun MoisturePinPlan(
+    room: RoomEntity,
+    spots: List<MoisturePins.Spot>,
+    onDrop: (Double, Double) -> Unit,
+    onPinTap: (MoisturePins.Spot) -> Unit
+) {
+    val widthFt = room.widthFt.coerceAtLeast(1)
+    val lengthFt = room.heightFt.coerceAtLeast(1)
+    val ratio = (widthFt.toFloat() / lengthFt).coerceIn(0.6f, 2.5f)
+    val pinRadiusDp = 12.dp
+    val counts = MoisturePins.counts(spots)
+    val latestSpots by androidx.compose.runtime.rememberUpdatedState(spots)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Wet ${counts[MoisturePins.Status.WET]}", color = RedAlert, fontSize = 11.sp)
+            Text("Drying ${counts[MoisturePins.Status.DRYING]}", color = ElectricAmber, fontSize = 11.sp)
+            Text("Dry ${counts[MoisturePins.Status.DRY]}", color = CyberTeal, fontSize = 11.sp)
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(ratio)
+                .clip(RoundedCornerShape(6.dp))
+                .background(ObsidianBackground)
+                .pointerInput(room.id) {
+                    detectTapGestures { tap ->
+                        if (size.width == 0 || size.height == 0) return@detectTapGestures
+                        val x = (tap.x / size.width).toDouble()
+                        val y = (tap.y / size.height).toDouble()
+                        val r = pinRadiusDp.toPx() * 1.5
+                        val hit = MoisturePins.hit(latestSpots, x, y, r / size.width, r / size.height)
+                        if (hit != null) onPinTap(hit) else onDrop(MoisturePins.clamp(x), MoisturePins.clamp(y))
+                    }
+                }
+        ) {
+            val ftPx = this.size.width / widthFt
+            val step = if (maxOf(widthFt, lengthFt) > 40) 5 else if (maxOf(widthFt, lengthFt) > 16) 2 else 1
+            val gridColor = SlatePanelBorder
+            var gx = step
+            while (gx < widthFt) {
+                drawLine(gridColor, Offset(gx * ftPx, 0f), Offset(gx * ftPx, this.size.height), strokeWidth = 1f)
+                gx += step
+            }
+            val ftPy = this.size.height / lengthFt
+            var gy = step
+            while (gy < lengthFt) {
+                drawLine(gridColor, Offset(0f, gy * ftPy), Offset(this.size.width, gy * ftPy), strokeWidth = 1f)
+                gy += step
+            }
+            drawRect(CyanAccent, style = Stroke(width = 2.dp.toPx()))
+
+            val radius = pinRadiusDp.toPx()
+            val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = 11.dp.toPx()
+                textAlign = android.graphics.Paint.Align.CENTER
+                isFakeBoldText = true
+            }
+            spots.filter { it.isPinned }.forEach { spot ->
+                val c = Offset((spot.x!! * this.size.width).toFloat(), (spot.y!! * this.size.height).toFloat())
+                drawCircle(Color.Black.copy(alpha = 0.5f), radius + 2f, c)
+                drawCircle(pinColor(spot.status), radius, c)
+                drawContext.canvas.nativeCanvas.drawText(
+                    spot.number.toString(),
+                    c.x,
+                    c.y - (textPaint.descent() + textPaint.ascent()) / 2,
+                    textPaint
+                )
+            }
+        }
+        Text(
+            "$widthFt ft wide × $lengthFt ft long. Tap the floor to drop a pin, tap a pin to log a new reading.",
+            color = SlateTextSecondary,
+            fontSize = 11.sp
         )
     }
 }
@@ -1120,6 +1228,7 @@ private fun RoomReadingDialog(
 @Composable
 private fun MoisturePointDialog(
     onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
+    title: String = "Moisture reading",
     initialMaterial: String,
     initialLocation: String,
     initialGoal: Double?,
@@ -1138,7 +1247,7 @@ private fun MoisturePointDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
-        title = { Text("Moisture reading", color = Color.White) },
+        title = { Text(title, color = Color.White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DarkTextField(material, { material = it }, "Material (e.g. Drywall)", Modifier.fillMaxWidth())

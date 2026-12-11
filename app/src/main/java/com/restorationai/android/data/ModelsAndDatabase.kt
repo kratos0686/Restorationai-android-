@@ -78,7 +78,10 @@ data class MoisturePointEntity(
     val location: String,
     val value: Double,
     val dryGoal: Double,
-    val dateRecorded: Long = System.currentTimeMillis()
+    val dateRecorded: Long = System.currentTimeMillis(),
+    // Added in DB v5: where the pin sits on the room's plan, 0..1 across width and length. Null if not placed.
+    val pinX: Double? = null,
+    val pinY: Double? = null
 )
 
 /** A drying machine placed in a room. endTime is null while it is still running. */
@@ -365,7 +368,7 @@ interface EventDao {
         RemoteItemEntity::class,
         SignatureEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -464,6 +467,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v5: moisture readings can carry a pin position on the room's floor plan. */
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `moisture_points` ADD COLUMN `pinX` REAL")
+                db.execSQL("ALTER TABLE `moisture_points` ADD COLUMN `pinY` REAL")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -471,7 +482,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

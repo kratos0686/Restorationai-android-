@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .build()
         db = migrated
 
@@ -73,6 +73,14 @@ class JobDetailDatabaseTest {
             SignatureEntity(projectId = 1, signerName = "Pat Owner", signerRole = "Property owner", purpose = "Work authorization", imagePath = "/tmp/sig.png")
         )
         assertEquals("Pat Owner", migrated.jobDetailDao().getSignaturesOnce(1).single().signerName)
+
+        // v5: moisture readings take a pin position on the room plan
+        migrated.jobDetailDao().insertMoisturePoint(
+            MoisturePointEntity(projectId = 1, roomId = 1, material = "Drywall", location = "N wall", value = 30.0, dryGoal = 12.0, pinX = 0.25, pinY = 0.5)
+        )
+        val pinned = migrated.jobDetailDao().getMoisturePointsForProject(1).first().single()
+        assertEquals(0.25, pinned.pinX!!, 0.0)
+        assertEquals(0.5, pinned.pinY!!, 0.0)
     }
 
     @Test

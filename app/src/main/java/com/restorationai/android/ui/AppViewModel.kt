@@ -510,7 +510,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.updateRoom(room) }
     }
 
-    fun addMoisturePoint(roomId: Long, material: String, location: String, value: Double, dryGoal: Double) {
+    fun addMoisturePoint(
+        roomId: Long,
+        material: String,
+        location: String,
+        value: Double,
+        dryGoal: Double,
+        pinX: Double? = null,
+        pinY: Double? = null
+    ) {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
             repository.addMoisturePoint(
@@ -520,7 +528,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     material = material.trim().ifEmpty { "Unknown" },
                     location = location.trim(),
                     value = value,
-                    dryGoal = dryGoal
+                    dryGoal = dryGoal,
+                    pinX = pinX?.let(MoisturePins::clamp),
+                    pinY = pinY?.let(MoisturePins::clamp)
                 )
             )
         }
@@ -743,7 +753,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reportBody = reportBody,
             readings = if (project != null) _readingsList.value.filter { it.projectId == project.id } else emptyList(),
             rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList(),
-            signatures = if (project != null) _signaturesList.value.filter { it.projectId == project.id } else emptyList()
+            signatures = if (project != null) _signaturesList.value.filter { it.projectId == project.id } else emptyList(),
+            moisturePoints = if (project != null) _moisturePointsList.value.filter { it.projectId == project.id } else emptyList()
         )
         viewModelScope.launch {
             _isExportingPdf.value = true

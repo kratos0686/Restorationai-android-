@@ -164,11 +164,11 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
             val day = 86400000L
             val now = System.currentTimeMillis()
             listOf(
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day)
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2, pinX = 0.5, pinY = 0.06),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day, pinX = 0.5, pinY = 0.06),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day, pinX = 0.45, pinY = 0.55),
+                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day, pinX = 0.7, pinY = 0.4),
+                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day, pinX = 0.92, pinY = 0.1)
             ).forEach { jobDao.insertMoisturePoint(it) }
             listOf(
                 EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Air Mover", label = "A1", startTime = now - day * 2),
