@@ -86,6 +86,7 @@ fun GlassmorphicCard(
 enum class NavigationDeck(val title: String, val icon: ImageVector) {
     JOBS("Restoration Jobs", Icons.Default.Business),
     CREWS("Crew Dispatch", Icons.Default.LocalShipping),
+    FLEET("Equipment Fleet", Icons.Default.Inventory2),
     AR_MAPPING("Spatial Floor-Plans", Icons.Default.Layers),
     EVENT_STREAM("Real-Time Eventarc", Icons.Default.SyncAlt),
     ANALYTICS("Analytics & Reports", Icons.Default.Assessment),
@@ -484,6 +485,7 @@ fun RestorationAppMainView(viewModel: AppViewModel) {
                             when (activeScreen) {
                                 NavigationDeck.JOBS -> RestorationJobsScreen(viewModel)
                                 NavigationDeck.CREWS -> CrewDispatchScreen(viewModel)
+                                NavigationDeck.FLEET -> FleetScreen(viewModel)
                                 NavigationDeck.AR_MAPPING -> ArFloorplanMappingScreen(viewModel)
                                 NavigationDeck.EVENT_STREAM -> EventarcRoutingLogsScreen(viewModel)
                                 NavigationDeck.ANALYTICS -> AnalyticsScreen(viewModel)

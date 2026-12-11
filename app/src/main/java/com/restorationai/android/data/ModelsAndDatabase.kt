@@ -93,7 +93,12 @@ data class EquipmentEntity(
     val type: String, // "Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"
     val label: String, // asset tag or short name, e.g. "A1"
     val startTime: Long = System.currentTimeMillis(),
-    val endTime: Long? = null
+    val endTime: Long? = null,
+    // Added in DB v7, copied from the fleet unit when placed (0 / "" when not known).
+    val fleetUnitId: Long? = null,
+    val circuit: String = "",
+    val ampDraw: Double = 0.0,
+    val dailyRate: Double = 0.0
 )
 
 @Entity(tableName = "tasks")
@@ -367,9 +372,10 @@ interface EventDao {
         SyncStateEntity::class,
         RemoteItemEntity::class,
         SignatureEntity::class,
-        CrewEntity::class
+        CrewEntity::class,
+        FleetUnitEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -381,6 +387,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun jobDetailDao(): JobDetailDao
     abstract fun syncDao(): SyncDao
     abstract fun crewDao(): CrewDao
+    abstract fun fleetDao(): FleetDao
 
     companion object {
         @Volatile
@@ -489,6 +496,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v7: the company equipment fleet, and fleet, circuit, amps and day rate on placed equipment. */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `fleet_units` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`tag` TEXT NOT NULL, `type` TEXT NOT NULL, `model` TEXT NOT NULL, `serial` TEXT NOT NULL, " +
+                        "`ampDraw` REAL NOT NULL, `dailyRate` REAL NOT NULL, `notes` TEXT NOT NULL)"
+                )
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `fleetUnitId` INTEGER")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `circuit` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `ampDraw` REAL NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `dailyRate` REAL NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -496,7 +518,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

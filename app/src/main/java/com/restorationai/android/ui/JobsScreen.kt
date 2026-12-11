@@ -291,6 +291,9 @@ private fun RoomsSection(viewModel: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
+        if (equipment.isNotEmpty()) {
+            item { PowerAndRentalCard(equipment) }
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -846,6 +849,12 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${e.label}: ${e.type}", color = Color.White, fontSize = 12.sp)
                     Text("Start: ${formatDateTime(e.startTime)}", color = SlateTextSecondary, fontSize = 10.sp)
+                    val extras = listOfNotNull(
+                        e.circuit.takeIf { it.isNotBlank() }?.let { "Circuit: $it" },
+                        e.ampDraw.takeIf { it > 0 }?.let { "${fmt(it)} A" },
+                        e.dailyRate.takeIf { it > 0 }?.let { "${money(EquipmentFleet.rental(e, System.currentTimeMillis()))} so far" }
+                    )
+                    if (extras.isNotEmpty()) Text(extras.joinToString(" · "), color = SlateTextSecondary, fontSize = 10.sp)
                     Text(
                         if (end == null) "Running · day ${daysBetween(e.startTime, System.currentTimeMillis())}"
                         else "Removed: ${formatDateTime(end)} · ${daysBetween(e.startTime, end)} days",
@@ -865,10 +874,16 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
         }
     }
     if (adding) {
+        val fleet by viewModel.fleetList.collectAsStateWithLifecycle()
+        val placements by viewModel.runningPlacements.collectAsStateWithLifecycle()
         EquipmentDialog(
             suggestedLabel = "E${equipment.size + 1}",
+            fleet = EquipmentFleet.inShop(fleet, placements.map { it.equipment }),
             onDismiss = { adding = false },
-            onConfirm = { type, label -> viewModel.addEquipment(room.id, type, label); adding = false }
+            onConfirm = { type, label, unitId, circuit ->
+                viewModel.addEquipment(room.id, type, label, unitId, circuit)
+                adding = false
+            }
         )
     }
 }
@@ -1477,21 +1492,48 @@ private fun SyncStatusRow(viewModel: AppViewModel, project: ProjectEntity) {
 }
 
 @Composable
-private fun EquipmentDialog(suggestedLabel: String, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
+private fun EquipmentDialog(
+    suggestedLabel: String,
+    fleet: List<FleetUnitEntity>,
+    onDismiss: () -> Unit,
+    onConfirm: (type: String, label: String, fleetUnitId: Long?, circuit: String) -> Unit
+) {
     var type by remember { mutableStateOf("Air Mover") }
     var label by remember { mutableStateOf(suggestedLabel) }
+    var circuit by remember { mutableStateOf("") }
+    var unitId by remember { mutableStateOf<Long?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
         title = { Text("Place equipment", color = Color.White) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceRow(listOf("Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"), type) { type = it }
-                DarkTextField(label, { label = it }, "Asset tag / name", Modifier.fillMaxWidth())
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (fleet.isNotEmpty()) {
+                    Text("From your fleet (in the shop now)", color = SlateTextSecondary, fontSize = 11.sp)
+                    fleet.forEach { u ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { unitId = if (unitId == u.id) null else u.id },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = unitId == u.id, onClick = { unitId = if (unitId == u.id) null else u.id }, colors = RadioButtonDefaults.colors(selectedColor = CyanAccent))
+                            Text(
+                                "${u.tag} · ${u.type}" + if (u.model.isNotBlank()) " · ${u.model}" else "",
+                                color = Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Text("Or enter one that isn't in the fleet:", color = SlateTextSecondary, fontSize = 11.sp)
+                }
+                if (unitId == null) {
+                    ChoiceRow(listOf("Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"), type) { type = it }
+                    DarkTextField(label, { label = it }, "Asset tag / name", Modifier.fillMaxWidth())
+                }
+                DarkTextField(circuit, { circuit = it }, "Circuit (e.g. Kitchen breaker 4), optional", Modifier.fillMaxWidth())
                 Text("Start time is set to now.", color = SlateTextSecondary, fontSize = 11.sp)
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(type, label) }) { Text("Place", color = CyanAccent) } },
+        confirmButton = { TextButton(onClick = { onConfirm(type, label, unitId, circuit) }) { Text("Place", color = CyanAccent) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) } }
     )
 }
@@ -1809,6 +1851,51 @@ private fun SignaturePadDialog(
                         }
                     ) { Text("Save", color = if (canSave) CyanAccent else SlateTextSecondary) }
                 }
+            }
+        }
+    }
+}
+
+internal fun money(v: Double): String = String.format(Locale.US, "$%,.2f", v)
+
+/** Job-wide circuit load for running machines (15 A breakers, 12 A continuous) and rental so far. */
+@Composable
+private fun PowerAndRentalCard(equipment: List<EquipmentEntity>) {
+    val now = System.currentTimeMillis()
+    val circuits = EquipmentFleet.circuits(equipment)
+    val running = equipment.count { it.endTime == null }
+    val rental = EquipmentFleet.jobRental(equipment, now)
+    val perDay = EquipmentFleet.dailyRate(equipment)
+    val worst = circuits.firstOrNull()?.load
+    val border = when (worst) {
+        EquipmentFleet.Load.OVER -> RedAlert
+        EquipmentFleet.Load.NEAR -> ElectricAmber
+        else -> SlatePanelBorder
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = DarkSlateSurface), border = BorderStroke(1.dp, border)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Power and rental", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(
+                "$running running" +
+                    (if (perDay > 0) ", ${money(perDay)} a day" else "") +
+                    (if (rental > 0) ", ${money(rental)} billed so far" else ""),
+                color = SlateTextSecondary,
+                fontSize = 11.sp
+            )
+            circuits.forEach { c ->
+                val color = when (c.load) {
+                    EquipmentFleet.Load.OVER -> RedAlert
+                    EquipmentFleet.Load.NEAR -> ElectricAmber
+                    EquipmentFleet.Load.OK -> CyberTeal
+                    EquipmentFleet.Load.UNKNOWN -> SlateTextSecondary
+                }
+                val missing = if (c.unitsWithoutAmps > 0) ", ${c.unitsWithoutAmps} without amps entered" else ""
+                Text(
+                    if (c.load == EquipmentFleet.Load.UNKNOWN) "${c.name}: ${c.units} units$missing"
+                    else "${c.name}: ${fmt(c.amps)} A on ${c.units} units, ${c.load.label}$missing",
+                    color = color,
+                    fontSize = 12.sp
+                )
             }
         }
     }

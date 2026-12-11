@@ -51,6 +51,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val crewsList: StateFlow<List<CrewEntity>> = repository.allCrews
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val fleetList: StateFlow<List<FleetUnitEntity>> = repository.allFleetUnits
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Machines running on any job, with job and room names, for the fleet screen. */
+    val runningPlacements: StateFlow<List<Placement>> = repository.runningPlacements
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val agentsList: StateFlow<List<ServiceAgentEntity>> = repository.allAgents
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -575,13 +582,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteMoisturePoint(id) }
     }
 
-    fun addEquipment(roomId: Long, type: String, label: String) {
+    /** Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record. */
+    fun addEquipment(roomId: Long, type: String, label: String, fleetUnitId: Long? = null, circuit: String = "") {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
+            val unit = fleetUnitId?.let { repository.getFleetUnit(it) }
             repository.addEquipment(
-                EquipmentEntity(projectId = projId, roomId = roomId, type = type, label = label.trim().ifEmpty { type })
+                EquipmentEntity(
+                    projectId = projId,
+                    roomId = roomId,
+                    type = unit?.type ?: type,
+                    label = unit?.tag ?: label.trim().ifEmpty { type },
+                    fleetUnitId = unit?.id,
+                    circuit = circuit.trim(),
+                    ampDraw = unit?.ampDraw ?: 0.0,
+                    dailyRate = unit?.dailyRate ?: 0.0
+                )
             )
         }
+    }
+
+    fun saveFleetUnit(unit: FleetUnitEntity) {
+        if (unit.tag.isBlank()) return
+        val clean = unit.copy(
+            tag = unit.tag.trim(),
+            model = unit.model.trim(),
+            serial = unit.serial.trim(),
+            notes = unit.notes.trim(),
+            ampDraw = unit.ampDraw.coerceAtLeast(0.0),
+            dailyRate = unit.dailyRate.coerceAtLeast(0.0)
+        )
+        viewModelScope.launch {
+            if (clean.id == 0L) repository.addFleetUnit(clean) else repository.updateFleetUnit(clean)
+        }
+    }
+
+    fun deleteFleetUnit(unit: FleetUnitEntity) {
+        viewModelScope.launch { repository.deleteFleetUnit(unit) }
     }
 
     /** Marks a running machine as removed now. */

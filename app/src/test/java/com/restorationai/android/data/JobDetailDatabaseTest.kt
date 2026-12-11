@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
             .build()
         db = migrated
 
@@ -85,6 +85,23 @@ class JobDetailDatabaseTest {
         // v6: the crew roster exists and takes a crew
         migrated.crewDao().insert(CrewEntity(name = "Truck 2", leadTech = "Sam"))
         assertEquals(CrewDispatch.AVAILABLE, migrated.crewDao().getAll().first().single().status)
+
+        // v7: the fleet table exists, and equipment placed before v7 gets empty fleet fields
+        migrated.openHelper.writableDatabase.execSQL(
+            "INSERT INTO equipment (projectId, roomId, type, label, startTime) VALUES (1, 1, 'Dehumidifier', 'D1', 3000)"
+        )
+        val old = migrated.jobDetailDao().getEquipmentForProject(1).first().single()
+        assertNull(old.fleetUnitId)
+        assertEquals("", old.circuit)
+        assertEquals(0.0, old.ampDraw, 0.0)
+        val unitId = migrated.fleetDao().insert(FleetUnitEntity(tag = "D-04", type = "Dehumidifier", ampDraw = 7.5, dailyRate = 65.0))
+        assertEquals("D-04", migrated.fleetDao().get(unitId)?.tag)
+        migrated.jobDetailDao().insertEquipment(
+            EquipmentEntity(projectId = 1, roomId = 1, type = "Dehumidifier", label = "D-04", fleetUnitId = unitId, circuit = "Kitchen", ampDraw = 7.5)
+        )
+        val placement = migrated.fleetDao().getRunningPlacements().first().single { it.equipment.fleetUnitId == unitId }
+        assertEquals("Old job", placement.projectName)
+        assertEquals("Kitchen", placement.roomName)
     }
 
     @Test

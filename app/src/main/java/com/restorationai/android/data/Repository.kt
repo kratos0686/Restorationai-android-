@@ -25,6 +25,7 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private val jobDao = db.jobDetailDao()
     private val syncDao = db.syncDao()
     private val crewDao = db.crewDao()
+    private val fleetDao = db.fleetDao()
     private val outbox = Outbox(syncDao)
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
@@ -353,6 +354,19 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     suspend fun updateCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.update(crew) }
 
     suspend fun deleteCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.delete(crew) }
+
+    // Company equipment fleet
+    val allFleetUnits: Flow<List<FleetUnitEntity>> = fleetDao.getAll()
+
+    val runningPlacements: Flow<List<Placement>> = fleetDao.getRunningPlacements()
+
+    suspend fun getFleetUnit(id: Long): FleetUnitEntity? = withContext(Dispatchers.IO) { fleetDao.get(id) }
+
+    suspend fun addFleetUnit(unit: FleetUnitEntity): Long = withContext(Dispatchers.IO) { fleetDao.insert(unit) }
+
+    suspend fun updateFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.update(unit) }
+
+    suspend fun deleteFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.delete(unit) }
 
     suspend fun addReading(reading: ReadingEntity): Long = db.withTransaction {
         val id = readingDao.insertReading(reading)
