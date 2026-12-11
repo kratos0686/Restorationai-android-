@@ -73,6 +73,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _notesList = MutableStateFlow<List<JobNoteEntity>>(emptyList())
     val notesList: StateFlow<List<JobNoteEntity>> = _notesList.asStateFlow()
 
+    private val _signaturesList = MutableStateFlow<List<SignatureEntity>>(emptyList())
+    val signaturesList: StateFlow<List<SignatureEntity>> = _signaturesList.asStateFlow()
+
     private val _photosList = MutableStateFlow<List<PhotoEntity>>(emptyList())
     val photosList: StateFlow<List<PhotoEntity>> = _photosList.asStateFlow()
 
@@ -187,6 +190,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repository.getPhotosForProject(project.id).collect { _photosList.value = it }
             },
             viewModelScope.launch {
+                repository.getSignaturesForProject(project.id).collect { _signaturesList.value = it }
+            },
+            viewModelScope.launch {
                 repository.countPendingOps(project.id).collect { _pendingOps.value = it }
             },
             viewModelScope.launch {
@@ -213,6 +219,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _tasksList.value = emptyList()
         _notesList.value = emptyList()
         _photosList.value = emptyList()
+        _signaturesList.value = emptyList()
         _pendingOps.value = 0
         _pendingPhotos.value = 0
         _syncState.value = null
@@ -556,6 +563,62 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    /**
+     * Adds the standard mitigation steps for the job's worst room category and class,
+     * skipping any step already on the task list. Calls back with how many were added.
+     */
+    fun addChecklistSteps(onDone: (Int) -> Unit = {}) {
+        val projId = _activeProject.value?.id ?: return
+        val (category, waterClass) = MitigationChecklist.jobCategoryAndClass(_roomsList.value.filter { it.projectId == projId })
+        val missing = MitigationChecklist.missingTitles(category, waterClass, _tasksList.value.map { it.title })
+        viewModelScope.launch {
+            val base = System.currentTimeMillis()
+            missing.forEachIndexed { i, title ->
+                // createdAt keeps the steps in phase order on the list
+                repository.addTask(TaskEntity(projectId = projId, title = title, createdAt = base + i))
+            }
+            onDone(missing.size)
+        }
+    }
+
+    /** Saves a drawn signature as a PNG under the job and records who signed and why. */
+    fun addSignature(
+        signerName: String,
+        signerRole: String,
+        purpose: String,
+        strokes: List<com.restorationai.android.report.SignatureStroke>,
+        widthPx: Int,
+        heightPx: Int
+    ) {
+        val projId = _activeProject.value?.id ?: return
+        if (signerName.isBlank() || strokes.none { it.isNotEmpty() }) return
+        viewModelScope.launch {
+            try {
+                val dir = File(getApplication<Application>().filesDir, "signatures/$projId")
+                val file = withContext(Dispatchers.Default) {
+                    com.restorationai.android.report.SignatureImage.save(
+                        strokes, widthPx, heightPx, File(dir, "${UUID.randomUUID()}.png")
+                    )
+                }
+                repository.addSignature(
+                    SignatureEntity(
+                        projectId = projId,
+                        signerName = signerName.trim(),
+                        signerRole = signerRole,
+                        purpose = purpose,
+                        imagePath = file.absolutePath
+                    )
+                )
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Could not save signature", e)
+            }
+        }
+    }
+
+    fun deleteSignature(id: Long) {
+        viewModelScope.launch { repository.deleteSignature(id) }
+    }
+
     fun addNote(text: String) {
         val projId = _activeProject.value?.id ?: return
         if (text.isBlank()) return
@@ -679,7 +742,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reportTitle = reportTitleFor(reportKind),
             reportBody = reportBody,
             readings = if (project != null) _readingsList.value.filter { it.projectId == project.id } else emptyList(),
-            rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList()
+            rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList(),
+            signatures = if (project != null) _signaturesList.value.filter { it.projectId == project.id } else emptyList()
         )
         viewModelScope.launch {
             _isExportingPdf.value = true

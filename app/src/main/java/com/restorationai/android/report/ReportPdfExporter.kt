@@ -16,7 +16,9 @@ import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.restorationai.android.data.ProjectEntity
 import com.restorationai.android.data.ReadingEntity
+import com.restorationai.android.data.EquipmentSizing
 import com.restorationai.android.data.RoomEntity
+import com.restorationai.android.data.SignatureEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,6 +35,7 @@ data class ReportPdfInput(
     val reportBody: String,
     val readings: List<ReadingEntity>,
     val rooms: List<RoomEntity>,
+    val signatures: List<SignatureEntity> = emptyList(),
     val generatedAt: Long = System.currentTimeMillis()
 )
 
@@ -123,6 +126,7 @@ object ReportPdfExporter {
             writeReportBody()
             writeReadingsTable()
             writeRooms()
+            writeSignatures()
             writeClosingNote()
             finishPage()
         }
@@ -303,15 +307,44 @@ object ReportPdfExporter {
                 val wet = cells.count { it.substringAfter(":").equals("WET", ignoreCase = true) }
                 val dry = cells.count { it.substringAfter(":").equals("DRY", ignoreCase = true) }
                 val mapText = if (cells.isEmpty()) "no moisture points mapped" else "$wet wet / $dry dry points mapped"
+                val sizing = EquipmentSizing.forRoom(room).summary()
                 writeWrapped(
                     "${room.name}: ${room.widthFt} × ${room.heightFt} ft, ${room.floorMaterial} floor, " +
-                        "dry goal ${"%.0f".format(Locale.US, room.dryGoalGpp)} GPP, $mapText.",
+                        "Cat ${room.waterCategory} / Class ${room.waterClass}, " +
+                        "dry goal ${"%.0f".format(Locale.US, room.dryGoalGpp)} GPP, $mapText. S500 sizing: $sizing.",
                     bodyPaint,
                     spacingAfter = 3f,
                     marker = "•"
                 )
             }
             y += 8f
+        }
+
+        private fun writeSignatures() {
+            if (input.signatures.isEmpty()) return
+            sectionHeading("Sign-offs")
+            val dateFormat = java.text.SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US)
+            input.signatures.forEach { sig ->
+                val bitmap = android.graphics.BitmapFactory.decodeFile(sig.imagePath)
+                val boxHeight = 70f
+                ensureSpace(boxHeight + 3 * lineHeight(bodyPaint))
+                if (bitmap != null) {
+                    val scale = minOf(220f / bitmap.width, boxHeight / bitmap.height)
+                    val w = bitmap.width * scale
+                    val h = bitmap.height * scale
+                    canvas.drawBitmap(bitmap, null, android.graphics.RectF(MARGIN, y, MARGIN + w, y + h), null)
+                    canvas.drawLine(MARGIN, y + boxHeight, MARGIN + 240f, y + boxHeight, linePaint)
+                    bitmap.recycle()
+                    y += boxHeight + 6f
+                } else {
+                    writeWrapped("(signature image missing)", smallPaint, spacingAfter = 2f)
+                }
+                writeWrapped(
+                    "${sig.signerName}, ${sig.signerRole}. ${sig.purpose}, signed ${dateFormat.format(java.util.Date(sig.signedAt))}.",
+                    bodyPaint,
+                    spacingAfter = 12f
+                )
+            }
         }
 
         private fun writeClosingNote() {

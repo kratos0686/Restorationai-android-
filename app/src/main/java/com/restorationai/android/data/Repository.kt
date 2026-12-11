@@ -524,6 +524,22 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         jobDao.deleteNote(id)
     }
 
+    fun getSignaturesForProject(projectId: Long): Flow<List<SignatureEntity>> = jobDao.getSignaturesForProject(projectId)
+
+    suspend fun getSignaturesOnce(projectId: Long): List<SignatureEntity> = withContext(Dispatchers.IO) {
+        jobDao.getSignaturesOnce(projectId)
+    }
+
+    suspend fun addSignature(signature: SignatureEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.insertSignature(signature)
+    }
+
+    /** Deletes the sign-off and its PNG. */
+    suspend fun deleteSignature(id: Long) = withContext(Dispatchers.IO) {
+        jobDao.getSignature(id)?.let { java.io.File(it.imagePath).delete() }
+        jobDao.deleteSignature(id)
+    }
+
     // ==========================================
     // Service Agent / Telemetry Operations
     // ==========================================

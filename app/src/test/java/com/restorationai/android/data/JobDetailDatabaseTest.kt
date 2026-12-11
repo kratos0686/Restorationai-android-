@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
             .build()
         db = migrated
 
@@ -66,6 +66,13 @@ class JobDetailDatabaseTest {
         assertNull(project?.remoteId)
         assertTrue(migrated.syncDao().getPendingOps(1, 10).isEmpty())
         assertTrue(migrated.syncDao().getPhotosForProject(1).first().isEmpty())
+
+        // v4: the signatures table exists and takes a sign-off
+        assertTrue(migrated.jobDetailDao().getSignaturesOnce(1).isEmpty())
+        migrated.jobDetailDao().insertSignature(
+            SignatureEntity(projectId = 1, signerName = "Pat Owner", signerRole = "Property owner", purpose = "Work authorization", imagePath = "/tmp/sig.png")
+        )
+        assertEquals("Pat Owner", migrated.jobDetailDao().getSignaturesOnce(1).single().signerName)
     }
 
     @Test

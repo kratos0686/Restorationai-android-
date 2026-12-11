@@ -21,7 +21,19 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -219,7 +231,11 @@ fun JobDetailsScreen(viewModel: AppViewModel, project: ProjectEntity, onBack: ()
                 JobSection.ROOMS -> RoomsSection(viewModel)
                 JobSection.TASKS -> TasksSection(viewModel, tasks)
                 JobSection.DATES -> DatesSection(viewModel, project, tasks)
-                JobSection.FORMS -> Box(modifier = Modifier.padding(horizontal = 16.dp)) { GeminiAIPortalScreen(viewModel) }
+                JobSection.FORMS -> Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    SignOffCard(viewModel)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Box(modifier = Modifier.weight(1f)) { GeminiAIPortalScreen(viewModel) }
+                }
                 JobSection.NOTES -> NotesSection(viewModel, project, notes)
             }
         }
@@ -710,6 +726,7 @@ fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<Mois
 fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<EquipmentEntity>) {
     var adding by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SizingCard(room, equipment.filter { it.endTime == null })
         if (equipment.isEmpty()) {
             Text("No equipment placed in this room yet.", color = SlateTextSecondary, fontSize = 12.sp)
         }
@@ -754,6 +771,10 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
 
 @Composable
 private fun TasksSection(viewModel: AppViewModel, tasks: List<TaskEntity>) {
+    val rooms by viewModel.roomsList.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val (jobCat, jobClass) = MitigationChecklist.jobCategoryAndClass(rooms)
+    val missingSteps = MitigationChecklist.missingTitles(jobCat, jobClass, tasks.map { it.title })
     var newTitle by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf<Long?>(null) }
     var pickingDate by remember { mutableStateOf(false) }
@@ -781,6 +802,31 @@ private fun TasksSection(viewModel: AppViewModel, tasks: List<TaskEntity>) {
                         enabled = newTitle.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = ObsidianBackground)
                     ) { Text("Add") }
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkSlateSurface),
+                border = BorderStroke(1.dp, SlatePanelBorder)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("IICRC mitigation steps", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            if (missingSteps.isEmpty()) "All steps for Cat $jobCat, Class $jobClass are on the list."
+                            else "${missingSteps.size} steps for Cat $jobCat, Class $jobClass (worst room) aren't on the list yet.",
+                            color = SlateTextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (missingSteps.isNotEmpty()) {
+                        TextButton(onClick = {
+                            viewModel.addChecklistSteps { added ->
+                                Toast.makeText(context, "Added $added steps", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("Add steps", color = CyanAccent) }
+                    }
                 }
             }
         }
@@ -1477,5 +1523,184 @@ private fun RowScope.Cell(text: String, color: Color = Color.White) {
 private fun DeleteIcon(description: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
         Icon(Icons.Default.Delete, contentDescription = description, tint = SlateTextSecondary, modifier = Modifier.size(16.dp))
+    }
+}
+
+// ==========================================================
+// S500 equipment sizing (ported from the web app)
+// ==========================================================
+
+@Composable
+private fun SizingCard(room: RoomEntity, running: List<EquipmentEntity>) {
+    val sizing = EquipmentSizing.forRoom(room)
+    val dehus = running.count { it.type == "Dehumidifier" }
+    val movers = running.count { it.type == "Air Mover" }
+    val scrubbers = running.count { it.type == "Air Scrubber" }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ObsidianBackground).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text("S500 sizing: Cat ${room.waterCategory}, Class ${room.waterClass}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(
+            "${fmt(sizing.cubicFeet, 0)} CF ÷ ${sizing.classFactor} = ${sizing.requiredPpd} PPD (AHAM). " +
+                "Counts assume ${EquipmentSizing.DEFAULT_DEHU_PPD} PPD per dehu and ${EquipmentSizing.DEFAULT_SCRUBBER_CFM} CFM per scrubber.",
+            color = SlateTextSecondary,
+            fontSize = 11.sp
+        )
+        SizingRow("Dehumidifiers", "${sizing.dehumidifiers}", dehus, sizing.dehumidifiers)
+        SizingRow("Air movers", "${sizing.airMoversMin}-${sizing.airMoversMax}", movers, sizing.airMoversMin)
+        if (sizing.containmentSuggested) {
+            SizingRow("Air scrubbers (6 ACH, ${sizing.scrubberCfm} CFM)", "${sizing.scrubbers}", scrubbers, sizing.scrubbers)
+        }
+        if (sizing.specialtyDrying) {
+            Text("Class 4: specialty drying. Treat these counts as a starting point.", color = ElectricAmber, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun SizingRow(label: String, suggested: String, placed: Int, minimum: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = SlateTextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text("need $suggested · placed $placed", color = if (placed >= minimum) CyberTeal else ElectricAmber, fontSize = 12.sp)
+    }
+}
+
+// ==========================================================
+// Customer sign-off (ported from the web app's SignaturePad)
+// ==========================================================
+
+private val SIGNER_ROLES = listOf("Property owner", "Tenant", "Property manager", "Technician")
+private val SIGN_PURPOSES = listOf("Work authorization", "Completion sign-off")
+
+@Composable
+private fun SignOffCard(viewModel: AppViewModel) {
+    val signatures by viewModel.signaturesList.collectAsStateWithLifecycle()
+    var signing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SignatureEntity?>(null) }
+    Card(colors = CardDefaults.cardColors(containerColor = DarkSlateSurface), border = BorderStroke(1.dp, SlatePanelBorder)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sign-offs", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                OutlineAction("Get signature") { signing = true }
+            }
+            if (signatures.isEmpty()) {
+                Text("No signatures yet. Signatures go into the exported PDF report.", color = SlateTextSecondary, fontSize = 12.sp)
+            }
+            signatures.forEach { sig ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AsyncImage(
+                        model = File(sig.imagePath),
+                        contentDescription = "Signature of ${sig.signerName}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(width = 96.dp, height = 40.dp).clip(RoundedCornerShape(4.dp)).background(Color.White)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${sig.signerName} · ${sig.signerRole}", color = Color.White, fontSize = 12.sp)
+                        Text("${sig.purpose} · ${formatDateTime(sig.signedAt)}", color = SlateTextSecondary, fontSize = 10.sp)
+                    }
+                    DeleteIcon("Delete signature") { deleting = sig }
+                }
+            }
+        }
+    }
+    if (signing) {
+        SignaturePadDialog(
+            onDismiss = { signing = false },
+            onSave = { name, role, purpose, strokes, w, h ->
+                viewModel.addSignature(name, role, purpose, strokes, w, h)
+                signing = false
+            }
+        )
+    }
+    deleting?.let { sig ->
+        ConfirmDialog(
+            title = "Delete signature?",
+            message = "This removes ${sig.signerName}'s ${sig.purpose.lowercase()} from the job.",
+            confirmText = "Delete",
+            onDismiss = { deleting = null },
+            onConfirm = { viewModel.deleteSignature(sig.id); deleting = null }
+        )
+    }
+}
+
+@Composable
+private fun SignaturePadDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, List<List<Pair<Float, Float>>>, Int, Int) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf(SIGNER_ROLES[0]) }
+    var purpose by remember { mutableStateOf(SIGN_PURPOSES[0]) }
+    val strokes = remember { mutableStateListOf<List<Offset>>() }
+    var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var padSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val hasInk = strokes.isNotEmpty() || current.isNotEmpty()
+    val canSave = name.isNotBlank() && hasInk
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(0.95f),
+            colors = CardDefaults.cardColors(containerColor = DarkSlateSurface)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Get signature", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                DarkTextField(name, { name = it }, "Signer name", Modifier.fillMaxWidth())
+                ChoiceRow(SIGNER_ROLES, role) { role = it }
+                ChoiceRow(SIGN_PURPOSES, purpose) { purpose = it }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
+                        .onSizeChanged { padSize = it }
+                        .pointerInput(Unit) {
+                            detectTapGestures { strokes.add(listOf(it)) }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { current = listOf(it) },
+                                onDrag = { change, _ -> current = current + change.position },
+                                onDragEnd = { strokes.add(current); current = emptyList() },
+                                onDragCancel = { strokes.add(current); current = emptyList() }
+                            )
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        (strokes + listOf(current)).filter { it.isNotEmpty() }.forEach { points ->
+                            if (points.size == 1) {
+                                drawCircle(Color.Black, radius = 1.5.dp.toPx(), center = points[0])
+                            } else {
+                                val path = Path().apply {
+                                    moveTo(points[0].x, points[0].y)
+                                    points.drop(1).forEach { lineTo(it.x, it.y) }
+                                }
+                                drawPath(path, Color.Black, style = stroke)
+                            }
+                        }
+                    }
+                    if (!hasInk) {
+                        Text("Sign here", color = Color.Gray, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+                Text(
+                    "By signing, ${name.ifBlank { "the signer" }} confirms the ${purpose.lowercase()} for this job.",
+                    color = SlateTextSecondary,
+                    fontSize = 11.sp
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { strokes.clear(); current = emptyList() }) { Text("Clear", color = SlateTextSecondary) }
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) }
+                    TextButton(
+                        enabled = canSave,
+                        onClick = {
+                            val all = (strokes + listOf(current)).filter { it.isNotEmpty() }
+                                .map { pts -> pts.map { it.x to it.y } }
+                            onSave(name, role, purpose, all, padSize.width, padSize.height)
+                        }
+                    ) { Text("Save", color = if (canSave) CyanAccent else SlateTextSecondary) }
+                }
+            }
+        }
     }
 }

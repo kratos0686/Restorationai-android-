@@ -111,6 +111,21 @@ data class JobNoteEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+/**
+ * A customer or tech sign-off captured on the phone (added in DB v4). The drawn signature is a
+ * PNG under the app's files folder; [imagePath] points at it.
+ */
+@Entity(tableName = "signatures")
+data class SignatureEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val signerName: String,
+    val signerRole: String, // "Property owner", "Tenant", "Property manager", "Technician"
+    val purpose: String, // "Work authorization", "Completion sign-off"
+    val imagePath: String,
+    val signedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "service_agents")
 data class ServiceAgentEntity(
     @PrimaryKey val type: String, // "Frontend Client", "API Server", "Gemini", "IoT Telemetry", "EventBus"
@@ -276,6 +291,22 @@ interface JobDetailDao {
 
     @Query("DELETE FROM job_notes WHERE id = :id")
     suspend fun deleteNote(id: Long)
+
+    // Signatures
+    @Query("SELECT * FROM signatures WHERE projectId = :projectId ORDER BY signedAt ASC")
+    fun getSignaturesForProject(projectId: Long): Flow<List<SignatureEntity>>
+
+    @Query("SELECT * FROM signatures WHERE projectId = :projectId ORDER BY signedAt ASC")
+    suspend fun getSignaturesOnce(projectId: Long): List<SignatureEntity>
+
+    @Insert
+    suspend fun insertSignature(signature: SignatureEntity): Long
+
+    @Query("SELECT * FROM signatures WHERE id = :id")
+    suspend fun getSignature(id: Long): SignatureEntity?
+
+    @Query("DELETE FROM signatures WHERE id = :id")
+    suspend fun deleteSignature(id: Long)
 }
 
 @Dao
@@ -331,9 +362,10 @@ interface EventDao {
         PhotoEntity::class,
         OutboxOpEntity::class,
         SyncStateEntity::class,
-        RemoteItemEntity::class
+        RemoteItemEntity::class,
+        SignatureEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -421,6 +453,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v3 -> v4: customer and tech sign-offs. Keeps everything already saved on the device. */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `signatures` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `signerName` TEXT NOT NULL, `signerRole` TEXT NOT NULL, " +
+                        "`purpose` TEXT NOT NULL, `imagePath` TEXT NOT NULL, `signedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -428,7 +471,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
