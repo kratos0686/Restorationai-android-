@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6)
             .build()
         db = migrated
 
@@ -81,6 +81,10 @@ class JobDetailDatabaseTest {
         val pinned = migrated.jobDetailDao().getMoisturePointsForProject(1).first().single()
         assertEquals(0.25, pinned.pinX!!, 0.0)
         assertEquals(0.5, pinned.pinY!!, 0.0)
+
+        // v6: the crew roster exists and takes a crew
+        migrated.crewDao().insert(CrewEntity(name = "Truck 2", leadTech = "Sam"))
+        assertEquals(CrewDispatch.AVAILABLE, migrated.crewDao().getAll().first().single().status)
     }
 
     @Test

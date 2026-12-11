@@ -366,9 +366,10 @@ interface EventDao {
         OutboxOpEntity::class,
         SyncStateEntity::class,
         RemoteItemEntity::class,
-        SignatureEntity::class
+        SignatureEntity::class,
+        CrewEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -379,6 +380,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun eventDao(): EventDao
     abstract fun jobDetailDao(): JobDetailDao
     abstract fun syncDao(): SyncDao
+    abstract fun crewDao(): CrewDao
 
     companion object {
         @Volatile
@@ -475,6 +477,18 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v6: the crew roster for dispatch. */
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `crews` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `leadTech` TEXT NOT NULL, `vehicle` TEXT NOT NULL, `status` TEXT NOT NULL, " +
+                        "`projectId` INTEGER, `priority` TEXT NOT NULL, `directive` TEXT NOT NULL, " +
+                        "`dispatchedAt` INTEGER, `arrivedAt` INTEGER, `updatedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -482,7 +496,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

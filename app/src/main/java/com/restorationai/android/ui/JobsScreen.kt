@@ -60,13 +60,13 @@ import java.util.concurrent.TimeUnit
 // Formatting helpers
 // ==========================================================
 
-private fun formatDateTime(millis: Long): String =
+internal fun formatDateTime(millis: Long): String =
     SimpleDateFormat("MM/dd/yyyy h:mm a", Locale.US).format(Date(millis))
 
 private fun formatDay(millis: Long): String =
     SimpleDateFormat("EEE MM/dd/yyyy", Locale.US).format(Date(millis))
 
-private fun formatTime(millis: Long): String =
+internal fun formatTime(millis: Long): String =
     SimpleDateFormat("h:mm a", Locale.US).format(Date(millis))
 
 /** Day key in local time, used to group readings by the day they were taken. */
@@ -1522,7 +1522,7 @@ private fun TextPromptDialog(
 }
 
 @Composable
-private fun ConfirmDialog(title: String, message: String, confirmText: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConfirmDialog(title: String, message: String, confirmText: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
@@ -1552,7 +1552,7 @@ private fun PickDateDialog(initial: Long?, onDismiss: () -> Unit, onPicked: (Lon
 // ==========================================================
 
 @Composable
-private fun DarkTextField(
+internal fun DarkTextField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -1581,7 +1581,7 @@ private fun DarkTextField(
 }
 
 @Composable
-private fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+internal fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { option ->
             FilterChip(

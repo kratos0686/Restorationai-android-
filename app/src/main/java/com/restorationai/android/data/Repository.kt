@@ -24,6 +24,7 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private val eventDao = db.eventDao()
     private val jobDao = db.jobDetailDao()
     private val syncDao = db.syncDao()
+    private val crewDao = db.crewDao()
     private val outbox = Outbox(syncDao)
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
@@ -338,7 +339,20 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
 
     suspend fun updateProject(project: ProjectEntity) = withContext(Dispatchers.IO) {
         projectDao.updateProject(project)
+        // A finished job frees the crews that were on it.
+        if (project.status == "Completed") crewDao.releaseFromProject(project.id, System.currentTimeMillis())
     }
+
+    // Crew dispatch (company roster, not tied to one job)
+    val allCrews: Flow<List<CrewEntity>> = crewDao.getAll()
+
+    suspend fun addCrew(crew: CrewEntity): Long = withContext(Dispatchers.IO) { crewDao.insert(crew) }
+
+    suspend fun getCrew(id: Long): CrewEntity? = withContext(Dispatchers.IO) { crewDao.get(id) }
+
+    suspend fun updateCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.update(crew) }
+
+    suspend fun deleteCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.delete(crew) }
 
     suspend fun addReading(reading: ReadingEntity): Long = db.withTransaction {
         val id = readingDao.insertReading(reading)

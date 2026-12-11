@@ -48,6 +48,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _roomsList = MutableStateFlow<List<RoomEntity>>(emptyList())
     val roomsList: StateFlow<List<RoomEntity>> = _roomsList.asStateFlow()
 
+    val crewsList: StateFlow<List<CrewEntity>> = repository.allCrews
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val agentsList: StateFlow<List<ServiceAgentEntity>> = repository.allAgents
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -533,6 +536,38 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     pinY = pinY?.let(MoisturePins::clamp)
                 )
             )
+        }
+    }
+
+    // ---------------- Crew dispatch ----------------
+
+    fun addCrew(name: String, leadTech: String, vehicle: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.addCrew(CrewEntity(name = name.trim(), leadTech = leadTech.trim(), vehicle = vehicle.trim()))
+        }
+    }
+
+    fun dispatchCrew(crewId: Long, projectId: Long, priority: CrewDispatch.Priority, directive: String) =
+        changeCrew(crewId) { crew, now ->
+            if (CrewDispatch.canDispatch(crew)) CrewDispatch.dispatch(crew, projectId, priority, directive, now) else crew
+        }
+
+    fun crewArrived(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.arrive(crew, now) }
+
+    fun releaseCrew(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.release(crew, now) }
+
+    fun standDownCrew(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.standDown(crew, now) }
+
+    fun deleteCrew(crewId: Long) {
+        viewModelScope.launch { repository.getCrew(crewId)?.let { repository.deleteCrew(it) } }
+    }
+
+    private fun changeCrew(crewId: Long, change: (CrewEntity, Long) -> CrewEntity) {
+        viewModelScope.launch {
+            val crew = repository.getCrew(crewId) ?: return@launch
+            val updated = change(crew, System.currentTimeMillis())
+            if (updated != crew) repository.updateCrew(updated)
         }
     }
 
