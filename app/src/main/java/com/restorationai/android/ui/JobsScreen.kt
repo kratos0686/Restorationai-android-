@@ -1059,6 +1059,7 @@ private fun NotesSection(viewModel: AppViewModel, project: ProjectEntity, notes:
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
+        item { FieldLogCard(viewModel) }
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSlateSurface),

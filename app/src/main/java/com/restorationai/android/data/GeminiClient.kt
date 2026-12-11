@@ -168,6 +168,57 @@ object GeminiClient {
         }
     }
 
+    /**
+     * Reads a technician's voice or typed field log. Uses Gemini when a key is set and fills any gap
+     * from the phone's own reading; with no key or no network it reads the log on the phone.
+     */
+    suspend fun parseFieldLog(text: String, roomNames: List<String>): FieldLog = withContext(Dispatchers.IO) {
+        val local = FieldLogParser.parse(text, roomNames)
+        if (!hasValidKey()) return@withContext local
+        try {
+            fun prop(type: String) = JSONObject().put("type", type).put("nullable", true)
+            val schema = JSONObject()
+                .put("type", "OBJECT")
+                .put(
+                    "properties", JSONObject()
+                        .put("roomName", prop("STRING"))
+                        .put("tempF", prop("NUMBER"))
+                        .put("rhPercent", prop("NUMBER"))
+                        .put("mcPercent", prop("NUMBER"))
+                        .put("material", prop("STRING"))
+                        .put("location", prop("STRING"))
+                        .put("tasks", JSONObject().put("type", "ARRAY").put("items", JSONObject().put("type", "STRING")))
+                )
+            val prompt = """
+                A water damage restoration technician dictated this field log. Pull out what they said, and use null for anything they didn't say. Don't guess.
+                - roomName: the room, picked from this job's rooms if it is one of them: ${roomNames.joinToString(", ").ifEmpty { "none set up yet" }}
+                - tempF and rhPercent: the air reading (temperature in Fahrenheit, relative humidity in percent)
+                - mcPercent, material and location: a moisture meter reading, the material it was taken on, and where (for example "North wall")
+                - tasks: short to-dos the tech mentioned, in their words
+                Log: "$text"
+            """.trimIndent()
+            val body = JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
+                .put("generationConfig", JSONObject().put("responseMimeType", "application/json").put("responseSchema", schema))
+            val request = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models/$MODEL_NAME:generateContent")
+                .header("x-goog-api-key", BuildConfig.GEMINI_API_KEY)
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext local
+                val answer = JSONObject(response.body?.string() ?: return@withContext local)
+                    .optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts")?.optJSONObject(0)?.optString("text")
+                    ?: return@withContext local
+                FieldLogParser.fromGeminiJson(answer, roomNames)?.let { FieldLogParser.merge(it, local) } ?: local
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Field log parse fell back to the phone", e)
+            local
+        }
+    }
+
     private fun generateLocalFallbackReport(
         projectName: String,
         address: String,

@@ -707,6 +707,41 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.addNote(JobNoteEntity(projectId = projId, text = text.trim())) }
     }
 
+    // ---------------- Voice field log ----------------
+
+    /** Reads a dictated or typed field log for the open job; [onResult] gets what was found, for the tech to check. */
+    fun readFieldLog(text: String, onResult: (FieldLog) -> Unit) {
+        val names = _roomsList.value.map { it.name }
+        viewModelScope.launch {
+            onResult(GeminiClient.parseFieldLog(text, names))
+        }
+    }
+
+    /**
+     * Saves a checked field log: an air reading when both temperature and RH are there, a moisture
+     * reading when there's a room, a value and a dry goal, a to-do per task and, if asked, the words as a note.
+     * Returns how many things were saved.
+     */
+    fun saveFieldLog(transcript: String, log: FieldLog, roomId: Long?, dryGoal: Double?, keepNote: Boolean): Int {
+        if (_activeProject.value == null) return 0
+        val room = _roomsList.value.firstOrNull { it.id == roomId }
+        var saved = 0
+        if (log.tempF != null && log.rh != null) {
+            addReading("Ambient", room?.name ?: "Job site", log.tempF, log.rh, room?.id)
+            saved++
+        }
+        if (room != null && log.mc != null && dryGoal != null) {
+            addMoisturePoint(room.id, log.material ?: "", log.location ?: "", log.mc, dryGoal)
+            saved++
+        }
+        log.tasks.filter { it.isNotBlank() }.forEach { addTask(it, null); saved++ }
+        if (keepNote && transcript.isNotBlank()) {
+            addNote("Voice log: ${transcript.trim()}")
+            saved++
+        }
+        return saved
+    }
+
     fun deleteNote(id: Long) {
         viewModelScope.launch { repository.deleteNote(id) }
     }
