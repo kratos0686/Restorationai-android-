@@ -837,7 +837,7 @@ private fun MoisturePinPlan(
 fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<EquipmentEntity>) {
     val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
-    var placing by remember { mutableStateOf(false) }
+    val placing by viewModel.placingEquipment.collectAsStateWithLifecycle()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SizingCard(room, equipment.filter { it.endTime == null })
         if (equipment.isEmpty()) {
@@ -881,16 +881,14 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
         EquipmentDialog(
             suggestedLabel = "E${equipment.size + 1}",
             fleet = EquipmentFleet.inShop(fleet, placements.map { it.equipment }),
-            onDismiss = { adding = false },
+            busy = placing,
+            // While a placement is saving the dialog can't be closed, so its result can't land on a newer dialog.
+            onDismiss = { if (!placing) adding = false },
             onConfirm = { type, label, unitId, circuit ->
-                if (!placing) {
-                    placing = true
-                    viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
-                        placing = false
-                        // On a clash the dialog stays open with what was typed, so the tech can pick another unit.
-                        if (placed) adding = false
-                        else Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
-                    }
+                viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
+                    // On a clash the dialog stays open with what was typed, so the tech can pick another unit.
+                    if (placed) adding = false
+                    else Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
                 }
             }
         )
@@ -1508,6 +1506,7 @@ private fun SyncStatusRow(viewModel: AppViewModel, project: ProjectEntity) {
 private fun EquipmentDialog(
     suggestedLabel: String,
     fleet: List<FleetUnitEntity>,
+    busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (type: String, label: String, fleetUnitId: Long?, circuit: String) -> Unit
 ) {
@@ -1515,6 +1514,10 @@ private fun EquipmentDialog(
     var label by remember { mutableStateOf(suggestedLabel) }
     var circuit by remember { mutableStateOf("") }
     var unitId by remember { mutableStateOf<Long?>(null) }
+    // A unit another job just took drops out of the list; clear it so the manual fields come back.
+    LaunchedEffect(fleet) {
+        if (unitId != null && fleet.none { it.id == unitId }) unitId = null
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
@@ -1546,8 +1549,12 @@ private fun EquipmentDialog(
                 Text("Start time is set to now.", color = SlateTextSecondary, fontSize = 11.sp)
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(type, label, unitId, circuit) }) { Text("Place", color = CyanAccent) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) } }
+        confirmButton = {
+            TextButton(enabled = !busy, onClick = { onConfirm(type, label, unitId, circuit) }) {
+                Text("Place", color = if (busy) SlateTextSecondary else CyanAccent)
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) } }
     )
 }
 
