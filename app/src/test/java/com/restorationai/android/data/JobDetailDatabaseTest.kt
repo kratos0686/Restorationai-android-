@@ -126,24 +126,38 @@ class JobDetailDatabaseTest {
         assertEquals(listOf(25.0, 30.0), spots.first().history.map { it.value })
     }
 
-    /** Readings saved before v8 have no number; the upgrade numbers them the way the app used to show them. */
+    /** Readings saved before v8 have no number; the v7 to v8 upgrade numbers them the way the app used to show them. */
     @Test
-    fun upgradeNumbersOldMoistureSpotsInFirstReadOrder() = runBlocking {
-        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-        db = memory
-        val sql = memory.openHelper.writableDatabase
-        listOf(
-            "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300, 0)",
-            "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100, 0)",
-            "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400, 0)",
-            "(1, 2, 'Tile', 'E', 15.0, 10.0, 50, 0)",
-            "(1, 1, 'Tile', 'E', 15.0, 10.0, 200, 0)"
-        ).forEach { row ->
-            sql.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded, spotNumber) VALUES $row")
+    fun upgradeFromV7NumbersOldMoistureSpotsInFirstReadOrder() = runBlocking {
+        val name = "migration-v7-test.db"
+        context.deleteDatabase(name)
+        // Build a current database, then turn its moisture table back into the v7 shape (no spotNumber).
+        Room.databaseBuilder(context, AppDatabase::class.java, name).build().apply { openHelper.writableDatabase; close() }
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { v7 ->
+            v7.execSQL("DROP TABLE moisture_points")
+            v7.execSQL(
+                "CREATE TABLE `moisture_points` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectId` INTEGER NOT NULL, " +
+                    "`roomId` INTEGER NOT NULL, `material` TEXT NOT NULL, `location` TEXT NOT NULL, `value` REAL NOT NULL, " +
+                    "`dryGoal` REAL NOT NULL, `dateRecorded` INTEGER NOT NULL, `pinX` REAL, `pinY` REAL)"
+            )
+            listOf(
+                "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300)",
+                "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100)",
+                "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400)",
+                "(1, 2, 'Tile', 'E', 15.0, 10.0, 50)",
+                "(1, 1, 'Tile', 'E', 15.0, 10.0, 200)"
+            ).forEach { row ->
+                v7.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded) VALUES $row")
+            }
+            v7.version = 7
         }
-        AppDatabase.numberMoistureSpots(sql)
 
-        val byKey = memory.jobDetailDao().getMoisturePointsForProject(1).first()
+        val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(AppDatabase.MIGRATION_7_8)
+            .build()
+        db = migrated
+
+        val byKey = migrated.jobDetailDao().getMoisturePointsForProject(1).first()
             .associate { Triple(it.roomId, it.material, it.dateRecorded) to it.spotNumber }
         assertEquals(1, byKey[Triple(1L, "Concrete", 100L)])
         assertEquals(2, byKey[Triple(1L, "Tile", 200L)])

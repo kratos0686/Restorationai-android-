@@ -460,8 +460,9 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
      * pin number; a new spot gets the next number in the room, so numbers never shift.
      */
     suspend fun addMoisturePoint(point: MoisturePointEntity): Long = db.withTransaction {
-        val number = point.spotNumber.takeIf { it > 0 }
-            ?: jobDao.getSpotNumber(point.roomId, point.material, point.location)
+        // The number always comes from the room, material and location, never from the caller, so a stale
+        // number can't merge this reading into another pin.
+        val number = jobDao.getSpotNumber(point.roomId, point.material, point.location)
             ?: (jobDao.getMaxSpotNumber(point.roomId) + 1)
         val id = jobDao.insertMoisturePoint(point.copy(spotNumber = number))
         outbox.put(
