@@ -582,8 +582,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteMoisturePoint(id) }
     }
 
-    /** Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record. */
-    /** [onResult] gets false when the fleet unit was already placed on a job in the meantime. */
+    private val _placingEquipment = MutableStateFlow(false)
+    /** True while a placement is being saved. Kept here so it survives rotation. */
+    val placingEquipment: StateFlow<Boolean> = _placingEquipment.asStateFlow()
+
+    /**
+     * Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record.
+     * [onResult] gets false when the fleet unit was already placed on a job in the meantime.
+     * A call made while another placement is still saving is ignored.
+     */
     fun addEquipment(
         roomId: Long,
         type: String,
@@ -593,21 +600,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         onResult: (Boolean) -> Unit = {}
     ) {
         val projId = _activeProject.value?.id ?: return
+        if (!_placingEquipment.compareAndSet(false, true)) return
         viewModelScope.launch {
-            val unit = fleetUnitId?.let { repository.getFleetUnit(it) }
-            val id = repository.addEquipment(
-                EquipmentEntity(
-                    projectId = projId,
-                    roomId = roomId,
-                    type = unit?.type ?: type,
-                    label = unit?.tag ?: label.trim().ifEmpty { type },
-                    fleetUnitId = unit?.id,
-                    circuit = circuit.trim(),
-                    ampDraw = unit?.ampDraw ?: 0.0,
-                    dailyRate = unit?.dailyRate ?: 0.0
+            try {
+                val unit = fleetUnitId?.let { repository.getFleetUnit(it) }
+                val id = repository.addEquipment(
+                    EquipmentEntity(
+                        projectId = projId,
+                        roomId = roomId,
+                        type = unit?.type ?: type,
+                        label = unit?.tag ?: label.trim().ifEmpty { type },
+                        fleetUnitId = unit?.id,
+                        circuit = circuit.trim(),
+                        ampDraw = unit?.ampDraw ?: 0.0,
+                        dailyRate = unit?.dailyRate ?: 0.0
+                    )
                 )
-            )
-            onResult(id >= 0)
+                onResult(id >= 0)
+            } finally {
+                _placingEquipment.value = false
+            }
         }
     }
 
@@ -654,12 +666,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    private var addingChecklistSteps = false
+
     /**
      * Adds the standard mitigation steps for the job's worst room category and class,
      * skipping any step already on the task list. Calls back with how many were added.
      */
-    private var addingChecklistSteps = false
-
     fun addChecklistSteps(onDone: (Int) -> Unit = {}) {
         val projId = _activeProject.value?.id ?: return
         if (addingChecklistSteps) return
