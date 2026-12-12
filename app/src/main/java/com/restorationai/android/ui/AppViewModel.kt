@@ -141,287 +141,287 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         if (BuildConfig.DEMO_MODE) viewModelScope.launch {
             while (true) {
                 delay(3000) // update an agent status every 3 seconds if active
-              try {
-                        repository.performSimulationTick()
-                    } catch (e: Exception) {
-                        // Ignore transient background db errors during active re-comps
-                    }
-                }
-            }
-        }
-
-        fun clearActiveProject() {
-            cancelProjectCollectors()
-            clearProjectData()
-            _activeProject.value = null
-            _selectedRoom.value = null
-            _generatedReport.value = null
-        }
-
-        fun selectProject(project: ProjectEntity) {
-            cancelProjectCollectors()
-            _activeProject.value = project
-            _selectedRoom.value = null
-            _generatedReport.value = null
-            // Clear the previous job's data right away so it never shows under the new job
-            clearProjectData()
-
-            // Collect readings and rooms for this project
-            projectCollectors = listOf(
-                viewModelScope.launch {
-                    repository.getReadingsForProject(project.id).collect {
-                        _readingsList.value = it
-                    }
-                },
-                viewModelScope.launch {
-                    repository.getRoomsForProject(project.id).collect { rooms ->
-                        _roomsList.value = rooms
-                        if (_selectedRoom.value == null && rooms.isNotEmpty()) {
-                            _selectedRoom.value = rooms.first()
-                        }
-                    }
-                },
-                viewModelScope.launch {
-                    repository.getLevelsForProject(project.id).collect { _levelsList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getMoisturePointsForProject(project.id).collect { _moisturePointsList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getEquipmentForProject(project.id).collect { _equipmentList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getTasksForProject(project.id).collect { _tasksList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getNotesForProject(project.id).collect { _notesList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getPhotosForProject(project.id).collect { _photosList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.getSignaturesForProject(project.id).collect { _signaturesList.value = it }
-                },
-                viewModelScope.launch {
-                    repository.countPendingOps(project.id).collect { _pendingOps.value = it }
-                },
-                viewModelScope.launch {
-                    repository.countPendingPhotos(project.id).collect { _pendingPhotos.value = it }
-                },
-                viewModelScope.launch {
-                    repository.observeSyncState(project.id).collect { _syncState.value = it }
-                },
-                // Any save queues outbox work; ask for a sync a moment later so a burst of edits goes in one run.
-                viewModelScope.launch {
-                    combine(repository.countPendingOps(project.id), repository.countPendingPhotos(project.id)) { a, b -> a + b }
-                        .debounce(2000)
-                        .collect { pending -> if (pending > 0) SyncScheduler.requestSync(getApplication(), project.id) }
-                }
-            )
-        }
-
-        private fun clearProjectData() {
-            _readingsList.value = emptyList()
-            _roomsList.value = emptyList()
-            _levelsList.value = emptyList()
-            _moisturePointsList.value = emptyList()
-            _equipmentList.value = emptyList()
-            _tasksList.value = emptyList()
-            _notesList.value = emptyList()
-            _photosList.value = emptyList()
-            _signaturesList.value = emptyList()
-            _pendingOps.value = 0
-            _pendingPhotos.value = 0
-            _syncState.value = null
-        }
-
-        private fun cancelProjectCollectors() {
-            projectCollectors.forEach { it.cancel() }
-            projectCollectors = emptyList()
-        }
-
-        // ==========================================
-        // Project and Intake operations
-        // ==========================================
-        fun createProject(name: String, notes: String, latitude: Double, longitude: Double) {
-            viewModelScope.launch {
-                val resolvedAddress = ResilientGeocoder.reverseGeocode(
-                    getApplication(),
-                    latitude,
-                    longitude
-                )
-                val newProject = ProjectEntity(
-                    name = name,
-                    address = resolvedAddress,
-                    latitude = latitude,
-                    longitude = longitude,
-                    notes = notes,
-                    status = "Active"
-                )
-                val id = repository.createProject(newProject)
-                val firstLevelId = repository.addLevel(id, "Level 1")
-            
-                // Auto add a default room for floor planning mapping so the canvas is active immediately
-                repository.addRoom(
-                    RoomEntity(
-                        projectId = id,
-                        levelId = firstLevelId,
-                        name = "Entrance Hallway",
-                        widthFt = 12,
-                        heightFt = 10,
-                        gridStatusString = "0,0:WET;0,1:WET;0,2:WET;1,0:WET;1,1:DRY;1,2:DRY",
-                        floorMaterial = "Drywall & Commercial Tile"
-                    )
-                )
-
-                // Select this project
-                val freshProject = repository.getProjectById(id)
-                if (freshProject != null) {
-                    selectProject(freshProject)
-                }
-            }
-        }
-
-        fun addReading(type: String, areaName: String, tempF: Double, rh: Double, roomId: Long? = null) {
-            val projId = _activeProject.value?.id ?: return
-            viewModelScope.launch {
-                val gpp = Psychrometrics.calculateGPP(tempF, rh)
-                val dp = Psychrometrics.calculateDewPointF(tempF, rh)
-                val vp = Psychrometrics.calculateVaporPressure(tempF, rh)
-            
-                val reading = ReadingEntity(
-                    projectId = projId,
-                    type = type,
-                    areaName = areaName,
-                    temperatureF = tempF,
-                    relativeHumidity = rh,
-                    gpp = gpp,
-                    dewPointF = dp,
-                    vaporPressure = vp,
-                    roomId = roomId
-                )
-                repository.addReading(reading)
-            }
-        }
-
-        fun deleteReading(id: Long) {
-            viewModelScope.launch {
-                repository.deleteReading(id)
-            }
-        }
-
-        // ==========================================
-        // Floorplan Mapping Canvas Operation
-        // ==========================================
-        fun selectRoom(room: RoomEntity) {
-            _selectedRoom.value = room
-        }
-
-        fun addRoom(name: String, width: Int, height: Int, material: String) {
-            val projId = _activeProject.value?.id ?: return
-            viewModelScope.launch {
-                val initialGrid = StringBuilder()
-                // Mark some initial border sections as WET and central as DRY to demonstrate canvas interaction
-                for (x in 0 until (width / 4).coerceAtLeast(1)) {
-                    for (y in 0 until (height / 4).coerceAtLeast(1)) {
-                        initialGrid.append("$x,$y:WET;")
-                    }
-                }
-                val room = RoomEntity(
-                    projectId = projId,
-                    levelId = _levelsList.value.firstOrNull()?.id,
-                    name = name,
-                    widthFt = width,
-                    heightFt = height,
-                    gridStatusString = initialGrid.toString(),
-                    floorMaterial = material
-                )
-                val id = repository.addRoom(room)
-            
-                _roomsList.value.find { it.id == id }?.let {
-                    selectRoom(it)
-                }
-            }
-        }
-
-        fun toggleRoomGridSquare(x: Int, y: Int) {
-            val room = _selectedRoom.value ?: return
-        
-            // Parse current grid Status
-            val gridMap = mutableMapOf<Pair<Int, Int>, String>()
-            if (room.gridStatusString.isNotEmpty()) {
-                room.gridStatusString.split(";").forEach { item ->
-                    if (item.contains(":")) {
-                        val parts = item.split(":")
-                        val coords = parts[0].split(",")
-                        if (coords.size == 2) {
-                            val cx = coords[0].toIntOrNull() ?: 0
-                            val cy = coords[1].toIntOrNull() ?: 0
-                            gridMap[Pair(cx, cy)] = parts[1]
-                        }
-                    }
-                }
-            }
-
-            // Toggle state: DRY -> WET -> (remove/unstated) -> DRY
-            val currentStatus = gridMap[Pair(x, y)]
-            when (currentStatus) {
-                "WET" -> gridMap[Pair(x, y)] = "DRY"
-                "DRY" -> gridMap.remove(Pair(x, y))
-                null -> gridMap[Pair(x, y)] = "WET"
-            }
-
-            // Re-construct string
-            val newString = gridMap.map { "${it.key.first},${it.key.second}:${it.value}" }.joinToString(";")
-            val updatedRoom = room.copy(gridStatusString = newString)
-        
-            _selectedRoom.value = updatedRoom
-            viewModelScope.launch {
-                repository.updateRoom(updatedRoom)
-            }
-        }
-
-        fun deleteRoom(id: Long) {
-            viewModelScope.launch {
-                repository.deleteRoom(id)
-                if (_selectedRoom.value?.id == id) {
-                    _selectedRoom.value = _roomsList.value.firstOrNull { it.id != id }
-                }
-            }
-        }
-
-        // ==========================================
-        // Job detail operations
-        // ==========================================
-
-        /** Saves edits to the active job (status, date of loss, notes...). */
-        fun updateActiveProject(transform: (ProjectEntity) -> ProjectEntity) {
-            val current = _activeProject.value ?: return
-            val updated = transform(current)
-            _activeProject.value = updated
-            viewModelScope.launch { repository.updateProject(updated) }
-        }
-
-        // ==========================================
-        // Photos, meter scan and sync
-        // ==========================================
-
-        /** Compresses a camera capture (2048 px, 2 MB), saves it under the job and queues the upload. */
-        fun addPhoto(roomId: Long?, capture: File, caption: String = "") {
-            val projId = _activeProject.value?.id ?: return
-            viewModelScope.launch {
                 try {
-                    val id = UUID.randomUUID().toString()
-                    val dir = File(getApplication<Application>().filesDir, "photos/$projId").apply { mkdirs() }
-                    val saved = withContext(Dispatchers.Default) { ImageCompressor.compress(capture, File(dir, "$id.jpg")) }
-                    repository.addPhoto(
-                        PhotoEntity(id = id, projectId = projId, roomId = roomId, localPath = saved.absolutePath, caption = caption.trim())
-                    )
+                    repository.performSimulationTick()
                 } catch (e: Exception) {
-                    Log.e("AppViewModel", "Could not save photo", e)
-                } finally {
-                    capture.delete()
+                    // Ignore transient background db errors during active re-comps
                 }
+            }
+        }
+    }
+
+    fun clearActiveProject() {
+        cancelProjectCollectors()
+        clearProjectData()
+        _activeProject.value = null
+        _selectedRoom.value = null
+        _generatedReport.value = null
+    }
+
+    fun selectProject(project: ProjectEntity) {
+        cancelProjectCollectors()
+        _activeProject.value = project
+        _selectedRoom.value = null
+        _generatedReport.value = null
+        // Clear the previous job's data right away so it never shows under the new job
+        clearProjectData()
+
+        // Collect readings and rooms for this project
+        projectCollectors = listOf(
+            viewModelScope.launch {
+                repository.getReadingsForProject(project.id).collect {
+                    _readingsList.value = it
+                }
+            },
+            viewModelScope.launch {
+                repository.getRoomsForProject(project.id).collect { rooms ->
+                    _roomsList.value = rooms
+                    if (_selectedRoom.value == null && rooms.isNotEmpty()) {
+                        _selectedRoom.value = rooms.first()
+                    }
+                }
+            },
+            viewModelScope.launch {
+                repository.getLevelsForProject(project.id).collect { _levelsList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getMoisturePointsForProject(project.id).collect { _moisturePointsList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getEquipmentForProject(project.id).collect { _equipmentList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getTasksForProject(project.id).collect { _tasksList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getNotesForProject(project.id).collect { _notesList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getPhotosForProject(project.id).collect { _photosList.value = it }
+            },
+            viewModelScope.launch {
+                repository.getSignaturesForProject(project.id).collect { _signaturesList.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingOps(project.id).collect { _pendingOps.value = it }
+            },
+            viewModelScope.launch {
+                repository.countPendingPhotos(project.id).collect { _pendingPhotos.value = it }
+            },
+            viewModelScope.launch {
+                repository.observeSyncState(project.id).collect { _syncState.value = it }
+            },
+            // Any save queues outbox work; ask for a sync a moment later so a burst of edits goes in one run.
+            viewModelScope.launch {
+                combine(repository.countPendingOps(project.id), repository.countPendingPhotos(project.id)) { a, b -> a + b }
+                    .debounce(2000)
+                    .collect { pending -> if (pending > 0) SyncScheduler.requestSync(getApplication(), project.id) }
+            }
+        )
+    }
+
+    private fun clearProjectData() {
+        _readingsList.value = emptyList()
+        _roomsList.value = emptyList()
+        _levelsList.value = emptyList()
+        _moisturePointsList.value = emptyList()
+        _equipmentList.value = emptyList()
+        _tasksList.value = emptyList()
+        _notesList.value = emptyList()
+        _photosList.value = emptyList()
+        _signaturesList.value = emptyList()
+        _pendingOps.value = 0
+        _pendingPhotos.value = 0
+        _syncState.value = null
+    }
+
+    private fun cancelProjectCollectors() {
+        projectCollectors.forEach { it.cancel() }
+        projectCollectors = emptyList()
+    }
+
+    // ==========================================
+    // Project and Intake operations
+    // ==========================================
+    fun createProject(name: String, notes: String, latitude: Double, longitude: Double) {
+        viewModelScope.launch {
+            val resolvedAddress = ResilientGeocoder.reverseGeocode(
+                getApplication(),
+                latitude,
+                longitude
+            )
+            val newProject = ProjectEntity(
+                name = name,
+                address = resolvedAddress,
+                latitude = latitude,
+                longitude = longitude,
+                notes = notes,
+                status = "Active"
+            )
+            val id = repository.createProject(newProject)
+            val firstLevelId = repository.addLevel(id, "Level 1")
+            
+            // Auto add a default room for floor planning mapping so the canvas is active immediately
+            repository.addRoom(
+                RoomEntity(
+                    projectId = id,
+                    levelId = firstLevelId,
+                    name = "Entrance Hallway",
+                    widthFt = 12,
+                    heightFt = 10,
+                    gridStatusString = "0,0:WET;0,1:WET;0,2:WET;1,0:WET;1,1:DRY;1,2:DRY",
+                    floorMaterial = "Drywall & Commercial Tile"
+                )
+            )
+
+            // Select this project
+            val freshProject = repository.getProjectById(id)
+            if (freshProject != null) {
+                selectProject(freshProject)
+            }
+        }
+    }
+
+    fun addReading(type: String, areaName: String, tempF: Double, rh: Double, roomId: Long? = null) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            val gpp = Psychrometrics.calculateGPP(tempF, rh)
+            val dp = Psychrometrics.calculateDewPointF(tempF, rh)
+            val vp = Psychrometrics.calculateVaporPressure(tempF, rh)
+            
+            val reading = ReadingEntity(
+                projectId = projId,
+                type = type,
+                areaName = areaName,
+                temperatureF = tempF,
+                relativeHumidity = rh,
+                gpp = gpp,
+                dewPointF = dp,
+                vaporPressure = vp,
+                roomId = roomId
+            )
+            repository.addReading(reading)
+        }
+    }
+
+    fun deleteReading(id: Long) {
+        viewModelScope.launch {
+            repository.deleteReading(id)
+        }
+    }
+
+    // ==========================================
+    // Floorplan Mapping Canvas Operation
+    // ==========================================
+    fun selectRoom(room: RoomEntity) {
+        _selectedRoom.value = room
+    }
+
+    fun addRoom(name: String, width: Int, height: Int, material: String) {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            val initialGrid = StringBuilder()
+            // Mark some initial border sections as WET and central as DRY to demonstrate canvas interaction
+            for (x in 0 until (width / 4).coerceAtLeast(1)) {
+                for (y in 0 until (height / 4).coerceAtLeast(1)) {
+                    initialGrid.append("$x,$y:WET;")
+                }
+            }
+            val room = RoomEntity(
+                projectId = projId,
+                levelId = _levelsList.value.firstOrNull()?.id,
+                name = name,
+                widthFt = width,
+                heightFt = height,
+                gridStatusString = initialGrid.toString(),
+                floorMaterial = material
+            )
+            val id = repository.addRoom(room)
+            
+            _roomsList.value.find { it.id == id }?.let {
+                selectRoom(it)
+            }
+        }
+    }
+
+    fun toggleRoomGridSquare(x: Int, y: Int) {
+        val room = _selectedRoom.value ?: return
+        
+        // Parse current grid Status
+        val gridMap = mutableMapOf<Pair<Int, Int>, String>()
+        if (room.gridStatusString.isNotEmpty()) {
+            room.gridStatusString.split(";").forEach { item ->
+                if (item.contains(":")) {
+                    val parts = item.split(":")
+                    val coords = parts[0].split(",")
+                    if (coords.size == 2) {
+                        val cx = coords[0].toIntOrNull() ?: 0
+                        val cy = coords[1].toIntOrNull() ?: 0
+                        gridMap[Pair(cx, cy)] = parts[1]
+                    }
+                }
+            }
+        }
+
+        // Toggle state: DRY -> WET -> (remove/unstated) -> DRY
+        val currentStatus = gridMap[Pair(x, y)]
+        when (currentStatus) {
+            "WET" -> gridMap[Pair(x, y)] = "DRY"
+            "DRY" -> gridMap.remove(Pair(x, y))
+            null -> gridMap[Pair(x, y)] = "WET"
+        }
+
+        // Re-construct string
+        val newString = gridMap.map { "${it.key.first},${it.key.second}:${it.value}" }.joinToString(";")
+        val updatedRoom = room.copy(gridStatusString = newString)
+        
+        _selectedRoom.value = updatedRoom
+        viewModelScope.launch {
+            repository.updateRoom(updatedRoom)
+        }
+    }
+
+    fun deleteRoom(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRoom(id)
+            if (_selectedRoom.value?.id == id) {
+                _selectedRoom.value = _roomsList.value.firstOrNull { it.id != id }
+            }
+        }
+    }
+
+    // ==========================================
+    // Job detail operations
+    // ==========================================
+
+    /** Saves edits to the active job (status, date of loss, notes...). */
+    fun updateActiveProject(transform: (ProjectEntity) -> ProjectEntity) {
+        val current = _activeProject.value ?: return
+        val updated = transform(current)
+        _activeProject.value = updated
+        viewModelScope.launch { repository.updateProject(updated) }
+    }
+
+    // ==========================================
+    // Photos, meter scan and sync
+    // ==========================================
+
+    /** Compresses a camera capture (2048 px, 2 MB), saves it under the job and queues the upload. */
+    fun addPhoto(roomId: Long?, capture: File, caption: String = "") {
+        val projId = _activeProject.value?.id ?: return
+        viewModelScope.launch {
+            try {
+                val id = UUID.randomUUID().toString()
+                val dir = File(getApplication<Application>().filesDir, "photos/$projId").apply { mkdirs() }
+                val saved = withContext(Dispatchers.Default) { ImageCompressor.compress(capture, File(dir, "$id.jpg")) }
+                repository.addPhoto(
+                    PhotoEntity(id = id, projectId = projId, roomId = roomId, localPath = saved.absolutePath, caption = caption.trim())
+                )
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Could not save photo", e)
+            } finally {
+                capture.delete()
+            }
         }
     }
 
