@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .build()
         db = migrated
 
@@ -102,6 +102,54 @@ class JobDetailDatabaseTest {
         val placement = migrated.fleetDao().getRunningPlacements().first().single { it.equipment.fleetUnitId == unitId }
         assertEquals("Old job", placement.projectName)
         assertEquals("Kitchen", placement.roomName)
+    }
+
+    @Test
+    fun moisturePinsKeepTheirNumbersWhenAnotherPinIsDeleted() = runBlocking {
+        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = memory
+        val repo = RestorationRepository(memory)
+        fun point(material: String, location: String, value: Double, at: Long) =
+            MoisturePointEntity(projectId = 1, roomId = 7, material = material, location = location, value = value, dryGoal = 12.0, dateRecorded = at)
+
+        repo.addMoisturePoint(point("Drywall", "N", 30.0, 100))
+        val slab = repo.addMoisturePoint(point("Concrete", "Slab", 8.0, 200))
+        repo.addMoisturePoint(point("Tile", "E", 20.0, 300))
+        repo.addMoisturePoint(point("Drywall", "N", 25.0, 400))
+
+        repo.deleteMoisturePoint(slab)
+        repo.addMoisturePoint(point("Carpet", "W", 40.0, 500))
+
+        val spots = MoisturePins.spots(repo.getMoisturePointsForProject(1).first())
+        assertEquals(listOf(1, 3, 4), spots.map { it.number })
+        assertEquals(listOf("Drywall", "Tile", "Carpet"), spots.map { it.material })
+        assertEquals(listOf(25.0, 30.0), spots.first().history.map { it.value })
+    }
+
+    /** Readings saved before v8 have no number; the upgrade numbers them the way the app used to show them. */
+    @Test
+    fun upgradeNumbersOldMoistureSpotsInFirstReadOrder() = runBlocking {
+        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = memory
+        val sql = memory.openHelper.writableDatabase
+        listOf(
+            "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300)",
+            "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100)",
+            "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400)",
+            "(1, 2, 'Tile', 'E', 15.0, 10.0, 50)",
+            "(1, 1, 'Tile', 'E', 15.0, 10.0, 200)"
+        ).forEach { row ->
+            sql.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded) VALUES $row")
+        }
+        AppDatabase.numberMoistureSpots(sql)
+
+        val byKey = memory.jobDetailDao().getMoisturePointsForProject(1).first()
+            .associate { Triple(it.roomId, it.material, it.dateRecorded) to it.spotNumber }
+        assertEquals(1, byKey[Triple(1L, "Concrete", 100L)])
+        assertEquals(2, byKey[Triple(1L, "Tile", 200L)])
+        assertEquals(3, byKey[Triple(1L, "Drywall", 300L)])
+        assertEquals(3, byKey[Triple(1L, "Drywall", 400L)])
+        assertEquals(1, byKey[Triple(2L, "Tile", 50L)])
     }
 
     @Test

@@ -19,6 +19,21 @@ class MoisturePinsTest {
     }
 
     @Test
+    fun storedPinNumbersStayAndOldReadingsAreNumberedAfterThem() {
+        val spots = MoisturePins.spots(
+            listOf(
+                point("Drywall", "N", 30.0, at = 100).copy(spotNumber = 1),
+                point("Tile", "E", 20.0, at = 300).copy(spotNumber = 3),
+                point("Drywall", "N", 25.0, at = 400).copy(spotNumber = 1),
+                point("Carpet", "W", 40.0, at = 50)
+            )
+        )
+        assertEquals(listOf(1, 3, 4), spots.map { it.number })
+        assertEquals(listOf("Drywall", "Tile", "Carpet"), spots.map { it.material })
+        assertEquals(listOf(25.0, 30.0), spots.first().history.map { it.value })
+    }
+
+    @Test
     fun spotsAreNumberedByFirstReadingAndKeepHistoryNewestFirst() {
         val spots = MoisturePins.spots(
             listOf(

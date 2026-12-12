@@ -166,11 +166,11 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
             val day = 86400000L
             val now = System.currentTimeMillis()
             listOf(
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2, pinX = 0.5, pinY = 0.06),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day, pinX = 0.5, pinY = 0.06),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day, pinX = 0.45, pinY = 0.55),
-                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day, pinX = 0.7, pinY = 0.4),
-                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day, pinX = 0.92, pinY = 0.1)
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2, pinX = 0.5, pinY = 0.06, spotNumber = 1),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day, pinX = 0.5, pinY = 0.06, spotNumber = 1),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day, pinX = 0.45, pinY = 0.55, spotNumber = 2),
+                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day, pinX = 0.7, pinY = 0.4, spotNumber = 1),
+                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day, pinX = 0.92, pinY = 0.1, spotNumber = 1)
             ).forEach { jobDao.insertMoisturePoint(it) }
             listOf(
                 EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Air Mover", label = "A1", startTime = now - day * 2),
@@ -455,8 +455,15 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         jobDao.deleteLevel(id)
     }
 
+    /**
+     * Saves a reading. A reading at an existing spot (same room, material and location) keeps that spot's
+     * pin number; a new spot gets the next number in the room, so numbers never shift.
+     */
     suspend fun addMoisturePoint(point: MoisturePointEntity): Long = db.withTransaction {
-        val id = jobDao.insertMoisturePoint(point)
+        val number = point.spotNumber.takeIf { it > 0 }
+            ?: jobDao.getSpotNumber(point.roomId, point.material, point.location)
+            ?: (jobDao.getMaxSpotNumber(point.roomId) + 1)
+        val id = jobDao.insertMoisturePoint(point.copy(spotNumber = number))
         outbox.put(
             projectId = point.projectId,
             id = moistureId(point),
