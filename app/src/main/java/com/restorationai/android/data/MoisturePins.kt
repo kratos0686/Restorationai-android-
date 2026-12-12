@@ -48,18 +48,22 @@ object MoisturePins {
      * keeps the pin where it was.
      */
     fun spots(points: List<MoisturePointEntity>): List<Spot> {
+        // An unnumbered reading joins the numbered spot at the same room, material and location, if there is one.
+        val numberAt = points.filter { it.spotNumber > 0 }
+            .associate { Triple(it.roomId, it.material, it.location) to it.spotNumber }
         val groups = points.groupBy { p ->
-            if (p.spotNumber > 0) Pair(p.roomId, p.spotNumber) else Triple(p.roomId, p.material, p.location)
+            val number = p.spotNumber.takeIf { it > 0 } ?: numberAt[Triple(p.roomId, p.material, p.location)]
+            if (number != null) Pair(p.roomId, number) else Triple(p.roomId, p.material, p.location)
         }.values
             // Newest first; the saved id breaks ties between readings taken in the same millisecond.
             .map { group -> group.sortedWith(compareByDescending<MoisturePointEntity> { it.dateRecorded }.thenByDescending { it.id }) }
             .sortedWith(compareBy({ history -> history.last().dateRecorded }, { history -> history.last().id }))
         val nextByRoom = groups.groupBy { it.first().roomId }
-            .mapValues { (_, roomGroups) -> roomGroups.maxOf { it.first().spotNumber } }
+            .mapValues { (_, roomGroups) -> roomGroups.maxOf { history -> history.maxOf { it.spotNumber } } }
             .toMutableMap()
         return groups.map { history ->
             val roomId = history.first().roomId
-            val number = history.first().spotNumber.takeIf { it > 0 }
+            val number = history.firstOrNull { it.spotNumber > 0 }?.spotNumber
                 ?: (nextByRoom.getValue(roomId) + 1).also { nextByRoom[roomId] = it }
             val placed = history.firstOrNull { it.pinX != null && it.pinY != null }
             Spot(

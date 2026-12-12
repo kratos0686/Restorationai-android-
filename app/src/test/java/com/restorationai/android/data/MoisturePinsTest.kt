@@ -34,6 +34,18 @@ class MoisturePinsTest {
     }
 
     @Test
+    fun anUnnumberedReadingJoinsTheNumberedPinAtTheSameSpot() {
+        val spots = MoisturePins.spots(
+            listOf(
+                point("Drywall", "N", 30.0, at = 100),
+                point("Drywall", "N", 25.0, at = 200).copy(spotNumber = 2)
+            )
+        )
+        assertEquals(listOf(2), spots.map { it.number })
+        assertEquals(listOf(25.0, 30.0), spots.single().history.map { it.value })
+    }
+
+    @Test
     fun spotsAreNumberedByFirstReadingAndKeepHistoryNewestFirst() {
         val spots = MoisturePins.spots(
             listOf(

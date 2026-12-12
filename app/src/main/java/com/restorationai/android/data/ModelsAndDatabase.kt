@@ -83,7 +83,9 @@ data class MoisturePointEntity(
     val pinX: Double? = null,
     val pinY: Double? = null,
     // Added in DB v8: the pin's number in its room (#1, #2 ...). Every reading at the same spot shares it,
-    // and it never changes when other pins are deleted. 0 means not numbered yet.
+    // and it never changes when other pins are deleted. 0 means not numbered yet. The SQL default matches
+    // MIGRATION_7_8's column, so fresh and upgraded databases have the same schema.
+    @ColumnInfo(defaultValue = "0")
     val spotNumber: Int = 0
 )
 
