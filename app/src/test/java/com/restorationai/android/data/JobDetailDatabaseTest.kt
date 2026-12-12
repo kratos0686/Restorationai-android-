@@ -133,13 +133,13 @@ class JobDetailDatabaseTest {
         db = memory
         val sql = memory.openHelper.writableDatabase
         listOf(
-            "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300)",
-            "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100)",
-            "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400)",
-            "(1, 2, 'Tile', 'E', 15.0, 10.0, 50)",
-            "(1, 1, 'Tile', 'E', 15.0, 10.0, 200)"
+            "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300, 0)",
+            "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100, 0)",
+            "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400, 0)",
+            "(1, 2, 'Tile', 'E', 15.0, 10.0, 50, 0)",
+            "(1, 1, 'Tile', 'E', 15.0, 10.0, 200, 0)"
         ).forEach { row ->
-            sql.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded) VALUES $row")
+            sql.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded, spotNumber) VALUES $row")
         }
         AppDatabase.numberMoistureSpots(sql)
 
