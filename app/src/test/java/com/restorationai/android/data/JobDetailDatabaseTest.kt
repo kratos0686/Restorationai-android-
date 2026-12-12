@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7, AppDatabase.MIGRATION_7_8)
             .build()
         db = migrated
 
@@ -102,6 +102,68 @@ class JobDetailDatabaseTest {
         val placement = migrated.fleetDao().getRunningPlacements().first().single { it.equipment.fleetUnitId == unitId }
         assertEquals("Old job", placement.projectName)
         assertEquals("Kitchen", placement.roomName)
+    }
+
+    @Test
+    fun moisturePinsKeepTheirNumbersWhenAnotherPinIsDeleted() = runBlocking {
+        val memory = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+        db = memory
+        val repo = RestorationRepository(memory)
+        fun point(material: String, location: String, value: Double, at: Long) =
+            MoisturePointEntity(projectId = 1, roomId = 7, material = material, location = location, value = value, dryGoal = 12.0, dateRecorded = at)
+
+        repo.addMoisturePoint(point("Drywall", "N", 30.0, 100))
+        val slab = repo.addMoisturePoint(point("Concrete", "Slab", 8.0, 200))
+        repo.addMoisturePoint(point("Tile", "E", 20.0, 300))
+        repo.addMoisturePoint(point("Drywall", "N", 25.0, 400))
+
+        repo.deleteMoisturePoint(slab)
+        repo.addMoisturePoint(point("Carpet", "W", 40.0, 500))
+
+        val spots = MoisturePins.spots(repo.getMoisturePointsForProject(1).first())
+        assertEquals(listOf(1, 3, 4), spots.map { it.number })
+        assertEquals(listOf("Drywall", "Tile", "Carpet"), spots.map { it.material })
+        assertEquals(listOf(25.0, 30.0), spots.first().history.map { it.value })
+    }
+
+    /** Readings saved before v8 have no number; the v7 to v8 upgrade numbers them the way the app used to show them. */
+    @Test
+    fun upgradeFromV7NumbersOldMoistureSpotsInFirstReadOrder() = runBlocking {
+        val name = "migration-v7-test.db"
+        context.deleteDatabase(name)
+        // Build a current database, then turn its moisture table back into the v7 shape (no spotNumber).
+        Room.databaseBuilder(context, AppDatabase::class.java, name).build().apply { openHelper.writableDatabase; close() }
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { v7 ->
+            v7.execSQL("DROP TABLE moisture_points")
+            v7.execSQL(
+                "CREATE TABLE `moisture_points` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `projectId` INTEGER NOT NULL, " +
+                    "`roomId` INTEGER NOT NULL, `material` TEXT NOT NULL, `location` TEXT NOT NULL, `value` REAL NOT NULL, " +
+                    "`dryGoal` REAL NOT NULL, `dateRecorded` INTEGER NOT NULL, `pinX` REAL, `pinY` REAL)"
+            )
+            listOf(
+                "(1, 1, 'Drywall', 'N', 30.0, 12.0, 300)",
+                "(1, 1, 'Concrete', 'Slab', 8.0, 4.0, 100)",
+                "(1, 1, 'Drywall', 'N', 20.0, 12.0, 400)",
+                "(1, 2, 'Tile', 'E', 15.0, 10.0, 50)",
+                "(1, 1, 'Tile', 'E', 15.0, 10.0, 200)"
+            ).forEach { row ->
+                v7.execSQL("INSERT INTO moisture_points (projectId, roomId, material, location, value, dryGoal, dateRecorded) VALUES $row")
+            }
+            v7.version = 7
+        }
+
+        val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(AppDatabase.MIGRATION_7_8)
+            .build()
+        db = migrated
+
+        val byKey = migrated.jobDetailDao().getMoisturePointsForProject(1).first()
+            .associate { Triple(it.roomId, it.material, it.dateRecorded) to it.spotNumber }
+        assertEquals(1, byKey[Triple(1L, "Concrete", 100L)])
+        assertEquals(2, byKey[Triple(1L, "Tile", 200L)])
+        assertEquals(3, byKey[Triple(1L, "Drywall", 300L)])
+        assertEquals(3, byKey[Triple(1L, "Drywall", 400L)])
+        assertEquals(1, byKey[Triple(2L, "Tile", 50L)])
     }
 
     @Test

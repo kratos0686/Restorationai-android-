@@ -81,7 +81,12 @@ data class MoisturePointEntity(
     val dateRecorded: Long = System.currentTimeMillis(),
     // Added in DB v5: where the pin sits on the room's plan, 0..1 across width and length. Null if not placed.
     val pinX: Double? = null,
-    val pinY: Double? = null
+    val pinY: Double? = null,
+    // Added in DB v8: the pin's number in its room (#1, #2 ...). Every reading at the same spot shares it,
+    // and it never changes when other pins are deleted. 0 means not numbered yet. The SQL default matches
+    // MIGRATION_7_8's column, so fresh and upgraded databases have the same schema.
+    @ColumnInfo(defaultValue = "0")
+    val spotNumber: Int = 0
 )
 
 /** A drying machine placed in a room. endTime is null while it is still running. */
@@ -255,6 +260,17 @@ interface JobDetailDao {
     @Query("DELETE FROM moisture_points WHERE id = :id")
     suspend fun deleteMoisturePoint(id: Long)
 
+    /** The number already given to this spot (same room, material and location), or null for a new spot. */
+    @Query(
+        "SELECT spotNumber FROM moisture_points WHERE roomId = :roomId AND material = :material " +
+            "AND location = :location AND spotNumber > 0 LIMIT 1"
+    )
+    suspend fun getSpotNumber(roomId: Long, material: String, location: String): Int?
+
+    /** The highest pin number used in the room, or 0 when it has none. */
+    @Query("SELECT COALESCE(MAX(spotNumber), 0) FROM moisture_points WHERE roomId = :roomId")
+    suspend fun getMaxSpotNumber(roomId: Long): Int
+
     @Query("DELETE FROM moisture_points WHERE roomId = :roomId")
     suspend fun deleteMoisturePointsForRoom(roomId: Long)
 
@@ -379,7 +395,7 @@ interface EventDao {
         CrewEntity::class,
         FleetUnitEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -515,6 +531,48 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8: a stored pin number on each moisture reading. Existing spots are numbered per room in the
+         * order each was first read, which is how the app numbered them before, so no pin changes number.
+         */
+        val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `moisture_points` ADD COLUMN `spotNumber` INTEGER NOT NULL DEFAULT 0")
+                numberMoistureSpots(db)
+            }
+        }
+
+        /**
+         * Gives every unnumbered moisture spot (spotNumber 0) a number in its room, in the order each spot
+         * was first read, after any number the room already uses. A spot is a room, material and location.
+         */
+        fun numberMoistureSpots(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+            val used = HashMap<Long, Int>()
+            db.query("SELECT `roomId`, MAX(`spotNumber`) FROM `moisture_points` GROUP BY `roomId`").use { c ->
+                while (c.moveToNext()) used[c.getLong(0)] = c.getInt(1)
+            }
+            // Oldest reading first, so each spot's number comes from its first reading.
+            val numbers = LinkedHashMap<Triple<Long, String, String>, Int>()
+            db.query(
+                "SELECT `roomId`, `material`, `location` FROM `moisture_points` WHERE `spotNumber` = 0 ORDER BY `dateRecorded`, `id`"
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val key = Triple(c.getLong(0), c.getString(1), c.getString(2))
+                    if (key !in numbers) {
+                        val next = (used[key.first] ?: 0) + 1
+                        used[key.first] = next
+                        numbers[key] = next
+                    }
+                }
+            }
+            numbers.forEach { (key, number) ->
+                db.execSQL(
+                    "UPDATE `moisture_points` SET `spotNumber` = ? WHERE `spotNumber` = 0 AND `roomId` = ? AND `material` = ? AND `location` = ?",
+                    arrayOf<Any>(number, key.first, key.second, key.third)
+                )
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -522,7 +580,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

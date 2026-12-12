@@ -41,28 +41,42 @@ object MoisturePins {
     fun clamp(v: Double): Double = v.coerceIn(EDGE, 1.0 - EDGE)
 
     /**
-     * Groups one room's readings into spots, numbered 1, 2, 3 in the order each spot was first read.
+     * Groups one room's readings into spots. Each spot keeps the pin number stored on its readings, so
+     * deleting one pin never renumbers the others. Readings saved before numbers were stored (number 0)
+     * are grouped by material and location and numbered after the stored ones, in first-read order.
      * A spot's position comes from its newest reading that has one, so a re-read without a position
      * keeps the pin where it was.
      */
-    fun spots(points: List<MoisturePointEntity>): List<Spot> =
-        points.groupBy { Triple(it.roomId, it.material, it.location) }
-            .values
+    fun spots(points: List<MoisturePointEntity>): List<Spot> {
+        // An unnumbered reading joins the numbered spot at the same room, material and location, if there is one.
+        val numberAt = points.filter { it.spotNumber > 0 }
+            .associate { Triple(it.roomId, it.material, it.location) to it.spotNumber }
+        val groups = points.groupBy { p ->
+            val number = p.spotNumber.takeIf { it > 0 } ?: numberAt[Triple(p.roomId, p.material, p.location)]
+            if (number != null) Pair(p.roomId, number) else Triple(p.roomId, p.material, p.location)
+        }.values
             // Newest first; the saved id breaks ties between readings taken in the same millisecond.
             .map { group -> group.sortedWith(compareByDescending<MoisturePointEntity> { it.dateRecorded }.thenByDescending { it.id }) }
             .sortedWith(compareBy({ history -> history.last().dateRecorded }, { history -> history.last().id }))
-            .mapIndexed { i, history ->
-                val placed = history.firstOrNull { it.pinX != null && it.pinY != null }
-                Spot(
-                    number = i + 1,
-                    roomId = history.first().roomId,
-                    material = history.first().material,
-                    location = history.first().location,
-                    x = placed?.pinX?.let(::clamp),
-                    y = placed?.pinY?.let(::clamp),
-                    history = history
-                )
-            }
+        val nextByRoom = groups.groupBy { it.first().roomId }
+            .mapValues { (_, roomGroups) -> roomGroups.maxOf { history -> history.maxOf { it.spotNumber } } }
+            .toMutableMap()
+        return groups.map { history ->
+            val roomId = history.first().roomId
+            val number = history.firstOrNull { it.spotNumber > 0 }?.spotNumber
+                ?: (nextByRoom.getValue(roomId) + 1).also { nextByRoom[roomId] = it }
+            val placed = history.firstOrNull { it.pinX != null && it.pinY != null }
+            Spot(
+                number = number,
+                roomId = roomId,
+                material = history.first().material,
+                location = history.first().location,
+                x = placed?.pinX?.let(::clamp),
+                y = placed?.pinY?.let(::clamp),
+                history = history
+            )
+        }.sortedWith(compareBy({ it.roomId }, { it.number }))
+    }
 
     /** The pinned spot whose centre is nearest to (x, y), if it is within [radius] (all in 0..1 plan units). */
     fun hit(spots: List<Spot>, x: Double, y: Double, radiusX: Double, radiusY: Double): Spot? =
