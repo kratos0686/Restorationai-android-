@@ -42,7 +42,7 @@ class JobDetailDatabaseTest {
         }
 
         val migrated = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6, AppDatabase.MIGRATION_6_7)
             .build()
         db = migrated
 
@@ -66,6 +66,42 @@ class JobDetailDatabaseTest {
         assertNull(project?.remoteId)
         assertTrue(migrated.syncDao().getPendingOps(1, 10).isEmpty())
         assertTrue(migrated.syncDao().getPhotosForProject(1).first().isEmpty())
+
+        // v4: the signatures table exists and takes a sign-off
+        assertTrue(migrated.jobDetailDao().getSignaturesOnce(1).isEmpty())
+        migrated.jobDetailDao().insertSignature(
+            SignatureEntity(projectId = 1, signerName = "Pat Owner", signerRole = "Property owner", purpose = "Work authorization", imagePath = "/tmp/sig.png")
+        )
+        assertEquals("Pat Owner", migrated.jobDetailDao().getSignaturesOnce(1).single().signerName)
+
+        // v5: moisture readings take a pin position on the room plan
+        migrated.jobDetailDao().insertMoisturePoint(
+            MoisturePointEntity(projectId = 1, roomId = 1, material = "Drywall", location = "N wall", value = 30.0, dryGoal = 12.0, pinX = 0.25, pinY = 0.5)
+        )
+        val pinned = migrated.jobDetailDao().getMoisturePointsForProject(1).first().single()
+        assertEquals(0.25, pinned.pinX!!, 0.0)
+        assertEquals(0.5, pinned.pinY!!, 0.0)
+
+        // v6: the crew roster exists and takes a crew
+        migrated.crewDao().insert(CrewEntity(name = "Truck 2", leadTech = "Sam"))
+        assertEquals(CrewDispatch.AVAILABLE, migrated.crewDao().getAll().first().single().status)
+
+        // v7: the fleet table exists, and equipment placed before v7 gets empty fleet fields
+        migrated.openHelper.writableDatabase.execSQL(
+            "INSERT INTO equipment (projectId, roomId, type, label, startTime) VALUES (1, 1, 'Dehumidifier', 'D1', 3000)"
+        )
+        val old = migrated.jobDetailDao().getEquipmentForProject(1).first().single()
+        assertNull(old.fleetUnitId)
+        assertEquals("", old.circuit)
+        assertEquals(0.0, old.ampDraw, 0.0)
+        val unitId = migrated.fleetDao().insert(FleetUnitEntity(tag = "D-04", type = "Dehumidifier", ampDraw = 7.5, dailyRate = 65.0))
+        assertEquals("D-04", migrated.fleetDao().get(unitId)?.tag)
+        migrated.jobDetailDao().insertEquipment(
+            EquipmentEntity(projectId = 1, roomId = 1, type = "Dehumidifier", label = "D-04", fleetUnitId = unitId, circuit = "Kitchen", ampDraw = 7.5)
+        )
+        val placement = migrated.fleetDao().getRunningPlacements().first().single { it.equipment.fleetUnitId == unitId }
+        assertEquals("Old job", placement.projectName)
+        assertEquals("Kitchen", placement.roomName)
     }
 
     @Test

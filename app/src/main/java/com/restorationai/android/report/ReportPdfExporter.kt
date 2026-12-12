@@ -16,7 +16,11 @@ import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.restorationai.android.data.ProjectEntity
 import com.restorationai.android.data.ReadingEntity
+import com.restorationai.android.data.EquipmentSizing
+import com.restorationai.android.data.MoisturePins
+import com.restorationai.android.data.MoisturePointEntity
 import com.restorationai.android.data.RoomEntity
+import com.restorationai.android.data.SignatureEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -33,6 +37,8 @@ data class ReportPdfInput(
     val reportBody: String,
     val readings: List<ReadingEntity>,
     val rooms: List<RoomEntity>,
+    val signatures: List<SignatureEntity> = emptyList(),
+    val moisturePoints: List<MoisturePointEntity> = emptyList(),
     val generatedAt: Long = System.currentTimeMillis()
 )
 
@@ -123,6 +129,7 @@ object ReportPdfExporter {
             writeReportBody()
             writeReadingsTable()
             writeRooms()
+            writeSignatures()
             writeClosingNote()
             finishPage()
         }
@@ -299,19 +306,113 @@ object ReportPdfExporter {
             if (input.rooms.isEmpty()) return
             sectionHeading("Rooms and moisture map")
             input.rooms.forEach { room ->
+                val spots = MoisturePins.spots(input.moisturePoints.filter { it.roomId == room.id })
+                // Rooms from before pins can still hold the old grid's marks; report those too.
                 val cells = room.gridStatusString.split(";").filter { it.contains(":") }
                 val wet = cells.count { it.substringAfter(":").equals("WET", ignoreCase = true) }
                 val dry = cells.count { it.substringAfter(":").equals("DRY", ignoreCase = true) }
-                val mapText = if (cells.isEmpty()) "no moisture points mapped" else "$wet wet / $dry dry points mapped"
+                val gridText = "$wet wet / $dry dry points mapped"
+                val mapText = when {
+                    spots.isNotEmpty() -> {
+                        val c = MoisturePins.counts(spots)
+                        "${spots.size} moisture spots (${c[MoisturePins.Status.WET]} wet, " +
+                            "${c[MoisturePins.Status.DRYING]} drying, ${c[MoisturePins.Status.DRY]} dry)" +
+                            if (cells.isNotEmpty()) "; earlier grid: $gridText" else ""
+                    }
+                    cells.isEmpty() -> "no moisture points mapped"
+                    else -> gridText
+                }
+                val sizing = EquipmentSizing.forRoom(room).summary()
                 writeWrapped(
                     "${room.name}: ${room.widthFt} × ${room.heightFt} ft, ${room.floorMaterial} floor, " +
-                        "dry goal ${"%.0f".format(Locale.US, room.dryGoalGpp)} GPP, $mapText.",
+                        "Cat ${room.waterCategory} / Class ${room.waterClass}, " +
+                        "dry goal ${"%.0f".format(Locale.US, room.dryGoalGpp)} GPP, $mapText. S500 sizing: $sizing.",
                     bodyPaint,
                     spacingAfter = 3f,
                     marker = "•"
                 )
+                if (spots.any { it.isPinned }) drawPinPlan(room, spots)
+                spots.forEach { spot ->
+                    val l = spot.latest
+                    val where = if (spot.location.isBlank()) "" else ", ${spot.location}"
+                    writeWrapped(
+                        "#${spot.number} ${spot.material}$where: ${fmtNum(l.value)} (goal ${fmtNum(l.dryGoal)}), " +
+                            "${spot.status.label.lowercase(Locale.US)}, ${spot.history.size} reading" +
+                            (if (spot.history.size == 1) "" else "s") + ".",
+                        smallPaint,
+                        spacingAfter = 1f
+                    )
+                }
+                if (spots.isNotEmpty()) y += 6f
             }
             y += 8f
+        }
+
+        /** The room drawn to scale with its numbered moisture pins, coloured wet, drying or dry. */
+        private fun drawPinPlan(room: RoomEntity, spots: List<MoisturePins.Spot>) {
+            val w = room.widthFt.coerceAtLeast(1).toFloat()
+            val l = room.heightFt.coerceAtLeast(1).toFloat()
+            val scale = minOf(260f / w, 150f / l)
+            val pw = w * scale
+            val ph = l * scale
+            ensureSpace(ph + 14f)
+            val left = MARGIN + 10f
+            val top = y + 4f
+            val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = 1.2f; color = accent }
+            val grid = Paint().apply { color = Color.rgb(225, 230, 234); strokeWidth = 0.4f }
+            val step = if (maxOf(w, l) > 40f) 5 else if (maxOf(w, l) > 16f) 2 else 1
+            var gx = step
+            while (gx < w) { canvas.drawLine(left + gx * scale, top, left + gx * scale, top + ph, grid); gx += step }
+            var gy = step
+            while (gy < l) { canvas.drawLine(left, top + gy * scale, left + pw, top + gy * scale, grid); gy += step }
+            canvas.drawRect(left, top, left + pw, top + ph, outline)
+            val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+            val label = textPaint(6.5f, bold = true, color = Color.WHITE).apply { textAlign = Paint.Align.CENTER }
+            spots.filter { it.isPinned }.forEach { spot ->
+                val cx = left + (spot.x!! * pw).toFloat()
+                val cy = top + (spot.y!! * ph).toFloat()
+                dot.color = pdfColor(spot.status)
+                canvas.drawCircle(cx, cy, 6f, dot)
+                canvas.drawText(spot.number.toString(), cx, cy - (label.descent() + label.ascent()) / 2, label)
+            }
+            canvas.drawText("${room.widthFt} ft", left + pw / 2 - 8f, top + ph + 9f, smallPaint)
+            y = top + ph + 14f
+        }
+
+        private fun pdfColor(status: MoisturePins.Status): Int = when (status) {
+            MoisturePins.Status.WET -> Color.rgb(214, 48, 49)
+            MoisturePins.Status.DRYING -> Color.rgb(225, 140, 0)
+            MoisturePins.Status.DRY -> Color.rgb(0, 150, 110)
+        }
+
+        private fun fmtNum(v: Double): String =
+            if (v % 1.0 == 0.0) "%.0f".format(Locale.US, v) else "%.1f".format(Locale.US, v)
+
+        private fun writeSignatures() {
+            if (input.signatures.isEmpty()) return
+            sectionHeading("Sign-offs")
+            val dateFormat = java.text.SimpleDateFormat("MMM d, yyyy h:mm a", Locale.US)
+            input.signatures.forEach { sig ->
+                val bitmap = android.graphics.BitmapFactory.decodeFile(sig.imagePath)
+                val boxHeight = 70f
+                ensureSpace(boxHeight + 3 * lineHeight(bodyPaint))
+                if (bitmap != null) {
+                    val scale = minOf(220f / bitmap.width, boxHeight / bitmap.height)
+                    val w = bitmap.width * scale
+                    val h = bitmap.height * scale
+                    canvas.drawBitmap(bitmap, null, android.graphics.RectF(MARGIN, y, MARGIN + w, y + h), null)
+                    canvas.drawLine(MARGIN, y + boxHeight, MARGIN + 240f, y + boxHeight, linePaint)
+                    bitmap.recycle()
+                    y += boxHeight + 6f
+                } else {
+                    writeWrapped("(signature image missing)", smallPaint, spacingAfter = 2f)
+                }
+                writeWrapped(
+                    "${sig.signerName}, ${sig.signerRole}. ${sig.purpose}, signed ${dateFormat.format(java.util.Date(sig.signedAt))}.",
+                    bodyPaint,
+                    spacingAfter = 12f
+                )
+            }
         }
 
         private fun writeClosingNote() {

@@ -24,6 +24,8 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private val eventDao = db.eventDao()
     private val jobDao = db.jobDetailDao()
     private val syncDao = db.syncDao()
+    private val crewDao = db.crewDao()
+    private val fleetDao = db.fleetDao()
     private val outbox = Outbox(syncDao)
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
@@ -164,11 +166,11 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
             val day = 86400000L
             val now = System.currentTimeMillis()
             listOf(
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day),
-                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day)
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 38.0, dryGoal = 12.0, dateRecorded = now - day * 2, pinX = 0.5, pinY = 0.06),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Drywall", location = "North wall 12in", value = 21.0, dryGoal = 12.0, dateRecorded = now - day, pinX = 0.5, pinY = 0.06),
+                MoisturePointEntity(projectId = proj1Id, roomId = adminRoomId, material = "Concrete", location = "Center slab", value = 6.5, dryGoal = 4.0, dateRecorded = now - day, pinX = 0.45, pinY = 0.55),
+                MoisturePointEntity(projectId = proj1Id, roomId = serverRoomId, material = "Subfloor", location = "Under rack B", value = 14.0, dryGoal = 15.0, dateRecorded = now - day, pinX = 0.7, pinY = 0.4),
+                MoisturePointEntity(projectId = proj2Id, roomId = recRoomId, material = "Engineered wood", location = "East corner", value = 32.0, dryGoal = 10.0, dateRecorded = now - day, pinX = 0.92, pinY = 0.1)
             ).forEach { jobDao.insertMoisturePoint(it) }
             listOf(
                 EquipmentEntity(projectId = proj1Id, roomId = adminRoomId, type = "Air Mover", label = "A1", startTime = now - day * 2),
@@ -336,9 +338,35 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         id
     }
 
-    suspend fun updateProject(project: ProjectEntity) = withContext(Dispatchers.IO) {
+    suspend fun updateProject(project: ProjectEntity) = db.withTransaction {
         projectDao.updateProject(project)
+        // A finished job frees the crews that were on it.
+        if (project.status == "Completed") crewDao.releaseFromProject(project.id, System.currentTimeMillis())
     }
+
+    // Crew dispatch (company roster, not tied to one job)
+    val allCrews: Flow<List<CrewEntity>> = crewDao.getAll()
+
+    suspend fun addCrew(crew: CrewEntity): Long = withContext(Dispatchers.IO) { crewDao.insert(crew) }
+
+    suspend fun getCrew(id: Long): CrewEntity? = withContext(Dispatchers.IO) { crewDao.get(id) }
+
+    suspend fun updateCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.update(crew) }
+
+    suspend fun deleteCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.delete(crew) }
+
+    // Company equipment fleet
+    val allFleetUnits: Flow<List<FleetUnitEntity>> = fleetDao.getAll()
+
+    val runningPlacements: Flow<List<Placement>> = fleetDao.getRunningPlacements()
+
+    suspend fun getFleetUnit(id: Long): FleetUnitEntity? = withContext(Dispatchers.IO) { fleetDao.get(id) }
+
+    suspend fun addFleetUnit(unit: FleetUnitEntity): Long = withContext(Dispatchers.IO) { fleetDao.insert(unit) }
+
+    suspend fun updateFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.update(unit) }
+
+    suspend fun deleteFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.delete(unit) }
 
     suspend fun addReading(reading: ReadingEntity): Long = db.withTransaction {
         val id = readingDao.insertReading(reading)
@@ -484,7 +512,13 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         withContext(Dispatchers.IO) { java.io.File(photo.localPath).delete() }
     }
 
-    suspend fun addEquipment(equipment: EquipmentEntity): Long = withContext(Dispatchers.IO) {
+    /**
+     * Places a machine. Returns -1 and places nothing when it is a fleet unit that is already running
+     * on a job, so one physical unit can't be on two jobs at once.
+     */
+    suspend fun addEquipment(equipment: EquipmentEntity): Long = db.withTransaction {
+        val unitId = equipment.fleetUnitId
+        if (unitId != null && fleetDao.countRunning(unitId) > 0) return@withTransaction -1L
         val id = jobDao.insertEquipment(equipment)
         eventDao.insertEventLog(
             EventLogEntity(
@@ -508,6 +542,20 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         jobDao.insertTask(task)
     }
 
+    /** Adds the titles the job doesn't already have (case ignored), in order. Returns how many were added. */
+    suspend fun addMissingTasks(projectId: Long, titles: List<String>, createdAt: Long): Int = db.withTransaction {
+        val have = jobDao.getTaskTitles(projectId).map { it.trim().lowercase() }.toMutableSet()
+        var added = 0
+        titles.forEach { title ->
+            if (have.add(title.trim().lowercase())) {
+                // createdAt keeps the steps in phase order on the list
+                jobDao.insertTask(TaskEntity(projectId = projectId, title = title, createdAt = createdAt + added))
+                added++
+            }
+        }
+        added
+    }
+
     suspend fun updateTask(task: TaskEntity) = withContext(Dispatchers.IO) {
         jobDao.updateTask(task)
     }
@@ -522,6 +570,19 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
 
     suspend fun deleteNote(id: Long) = withContext(Dispatchers.IO) {
         jobDao.deleteNote(id)
+    }
+
+    fun getSignaturesForProject(projectId: Long): Flow<List<SignatureEntity>> = jobDao.getSignaturesForProject(projectId)
+
+    suspend fun addSignature(signature: SignatureEntity): Long = withContext(Dispatchers.IO) {
+        jobDao.insertSignature(signature)
+    }
+
+    /** Deletes the sign-off, then its PNG, so a failed delete never leaves a sign-off without its image. */
+    suspend fun deleteSignature(id: Long) = withContext(Dispatchers.IO) {
+        val path = jobDao.getSignature(id)?.imagePath
+        jobDao.deleteSignature(id)
+        path?.let { java.io.File(it).delete() }
     }
 
     // ==========================================

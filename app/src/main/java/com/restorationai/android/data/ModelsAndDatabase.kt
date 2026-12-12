@@ -78,7 +78,10 @@ data class MoisturePointEntity(
     val location: String,
     val value: Double,
     val dryGoal: Double,
-    val dateRecorded: Long = System.currentTimeMillis()
+    val dateRecorded: Long = System.currentTimeMillis(),
+    // Added in DB v5: where the pin sits on the room's plan, 0..1 across width and length. Null if not placed.
+    val pinX: Double? = null,
+    val pinY: Double? = null
 )
 
 /** A drying machine placed in a room. endTime is null while it is still running. */
@@ -90,7 +93,13 @@ data class EquipmentEntity(
     val type: String, // "Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"
     val label: String, // asset tag or short name, e.g. "A1"
     val startTime: Long = System.currentTimeMillis(),
-    val endTime: Long? = null
+    val endTime: Long? = null,
+    // Added in DB v7, copied from the fleet unit when placed. fleetUnitId is null for a machine not from
+    // the fleet; circuit, ampDraw and dailyRate are "" / 0 when not known.
+    val fleetUnitId: Long? = null,
+    val circuit: String = "",
+    val ampDraw: Double = 0.0,
+    val dailyRate: Double = 0.0
 )
 
 @Entity(tableName = "tasks")
@@ -109,6 +118,21 @@ data class JobNoteEntity(
     val projectId: Long,
     val text: String,
     val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * A customer or tech sign-off captured on the phone (added in DB v4). The drawn signature is a
+ * PNG under the app's files folder; [imagePath] points at it.
+ */
+@Entity(tableName = "signatures")
+data class SignatureEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val projectId: Long,
+    val signerName: String,
+    val signerRole: String, // "Property owner", "Tenant", "Property manager", "Technician"
+    val purpose: String, // "Work authorization", "Completion sign-off"
+    val imagePath: String,
+    val signedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "service_agents")
@@ -261,6 +285,9 @@ interface JobDetailDao {
     @Insert
     suspend fun insertTask(task: TaskEntity): Long
 
+    @Query("SELECT title FROM tasks WHERE projectId = :projectId")
+    suspend fun getTaskTitles(projectId: Long): List<String>
+
     @Update
     suspend fun updateTask(task: TaskEntity)
 
@@ -276,6 +303,22 @@ interface JobDetailDao {
 
     @Query("DELETE FROM job_notes WHERE id = :id")
     suspend fun deleteNote(id: Long)
+
+    // Signatures
+    @Query("SELECT * FROM signatures WHERE projectId = :projectId ORDER BY signedAt ASC")
+    fun getSignaturesForProject(projectId: Long): Flow<List<SignatureEntity>>
+
+    @Query("SELECT * FROM signatures WHERE projectId = :projectId ORDER BY signedAt ASC")
+    suspend fun getSignaturesOnce(projectId: Long): List<SignatureEntity>
+
+    @Insert
+    suspend fun insertSignature(signature: SignatureEntity): Long
+
+    @Query("SELECT * FROM signatures WHERE id = :id")
+    suspend fun getSignature(id: Long): SignatureEntity?
+
+    @Query("DELETE FROM signatures WHERE id = :id")
+    suspend fun deleteSignature(id: Long)
 }
 
 @Dao
@@ -331,9 +374,12 @@ interface EventDao {
         PhotoEntity::class,
         OutboxOpEntity::class,
         SyncStateEntity::class,
-        RemoteItemEntity::class
+        RemoteItemEntity::class,
+        SignatureEntity::class,
+        CrewEntity::class,
+        FleetUnitEntity::class
     ],
-    version = 3,
+    version = 7,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -344,6 +390,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun eventDao(): EventDao
     abstract fun jobDetailDao(): JobDetailDao
     abstract fun syncDao(): SyncDao
+    abstract fun crewDao(): CrewDao
+    abstract fun fleetDao(): FleetDao
 
     companion object {
         @Volatile
@@ -421,6 +469,52 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v3 -> v4: customer and tech sign-offs. Keeps everything already saved on the device. */
+        val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `signatures` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`projectId` INTEGER NOT NULL, `signerName` TEXT NOT NULL, `signerRole` TEXT NOT NULL, " +
+                        "`purpose` TEXT NOT NULL, `imagePath` TEXT NOT NULL, `signedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        /** v5: moisture readings can carry a pin position on the room's floor plan. */
+        val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `moisture_points` ADD COLUMN `pinX` REAL")
+                db.execSQL("ALTER TABLE `moisture_points` ADD COLUMN `pinY` REAL")
+            }
+        }
+
+        /** v6: the crew roster for dispatch. */
+        val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `crews` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, `leadTech` TEXT NOT NULL, `vehicle` TEXT NOT NULL, `status` TEXT NOT NULL, " +
+                        "`projectId` INTEGER, `priority` TEXT NOT NULL, `directive` TEXT NOT NULL, " +
+                        "`dispatchedAt` INTEGER, `arrivedAt` INTEGER, `updatedAt` INTEGER NOT NULL)"
+                )
+            }
+        }
+
+        /** v7: the company equipment fleet, and fleet, circuit, amps and day rate on placed equipment. */
+        val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `fleet_units` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`tag` TEXT NOT NULL, `type` TEXT NOT NULL, `model` TEXT NOT NULL, `serial` TEXT NOT NULL, " +
+                        "`ampDraw` REAL NOT NULL, `dailyRate` REAL NOT NULL, `notes` TEXT NOT NULL)"
+                )
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `fleetUnitId` INTEGER")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `circuit` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `ampDraw` REAL NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `equipment` ADD COLUMN `dailyRate` REAL NOT NULL DEFAULT 0")
+            }
+        }
+
         fun getDatabase(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -428,7 +522,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "restoration_ai_db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

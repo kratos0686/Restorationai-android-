@@ -48,6 +48,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val _roomsList = MutableStateFlow<List<RoomEntity>>(emptyList())
     val roomsList: StateFlow<List<RoomEntity>> = _roomsList.asStateFlow()
 
+    val crewsList: StateFlow<List<CrewEntity>> = repository.allCrews
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val fleetList: StateFlow<List<FleetUnitEntity>> = repository.allFleetUnits
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** Machines running on any job, with job and room names, for the fleet screen. */
+    val runningPlacements: StateFlow<List<Placement>> = repository.runningPlacements
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val agentsList: StateFlow<List<ServiceAgentEntity>> = repository.allAgents
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -72,6 +82,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _notesList = MutableStateFlow<List<JobNoteEntity>>(emptyList())
     val notesList: StateFlow<List<JobNoteEntity>> = _notesList.asStateFlow()
+
+    private val _signaturesList = MutableStateFlow<List<SignatureEntity>>(emptyList())
+    val signaturesList: StateFlow<List<SignatureEntity>> = _signaturesList.asStateFlow()
 
     private val _photosList = MutableStateFlow<List<PhotoEntity>>(emptyList())
     val photosList: StateFlow<List<PhotoEntity>> = _photosList.asStateFlow()
@@ -187,6 +200,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 repository.getPhotosForProject(project.id).collect { _photosList.value = it }
             },
             viewModelScope.launch {
+                repository.getSignaturesForProject(project.id).collect { _signaturesList.value = it }
+            },
+            viewModelScope.launch {
                 repository.countPendingOps(project.id).collect { _pendingOps.value = it }
             },
             viewModelScope.launch {
@@ -213,6 +229,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _tasksList.value = emptyList()
         _notesList.value = emptyList()
         _photosList.value = emptyList()
+        _signaturesList.value = emptyList()
         _pendingOps.value = 0
         _pendingPhotos.value = 0
         _syncState.value = null
@@ -503,7 +520,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.updateRoom(room) }
     }
 
-    fun addMoisturePoint(roomId: Long, material: String, location: String, value: Double, dryGoal: Double) {
+    fun addMoisturePoint(
+        roomId: Long,
+        material: String,
+        location: String,
+        value: Double,
+        dryGoal: Double,
+        pinX: Double? = null,
+        pinY: Double? = null
+    ) {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
             repository.addMoisturePoint(
@@ -513,9 +538,43 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     material = material.trim().ifEmpty { "Unknown" },
                     location = location.trim(),
                     value = value,
-                    dryGoal = dryGoal
+                    dryGoal = dryGoal,
+                    pinX = pinX?.let(MoisturePins::clamp),
+                    pinY = pinY?.let(MoisturePins::clamp)
                 )
             )
+        }
+    }
+
+    // ---------------- Crew dispatch ----------------
+
+    fun addCrew(name: String, leadTech: String, vehicle: String) {
+        if (name.isBlank()) return
+        viewModelScope.launch {
+            repository.addCrew(CrewEntity(name = name.trim(), leadTech = leadTech.trim(), vehicle = vehicle.trim()))
+        }
+    }
+
+    fun dispatchCrew(crewId: Long, projectId: Long, priority: CrewDispatch.Priority, directive: String) =
+        changeCrew(crewId) { crew, now ->
+            if (CrewDispatch.canDispatch(crew)) CrewDispatch.dispatch(crew, projectId, priority, directive, now) else crew
+        }
+
+    fun crewArrived(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.arrive(crew, now) }
+
+    fun releaseCrew(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.release(crew, now) }
+
+    fun standDownCrew(crewId: Long) = changeCrew(crewId) { crew, now -> CrewDispatch.standDown(crew, now) }
+
+    fun deleteCrew(crewId: Long) {
+        viewModelScope.launch { repository.getCrew(crewId)?.let { repository.deleteCrew(it) } }
+    }
+
+    private fun changeCrew(crewId: Long, change: (CrewEntity, Long) -> CrewEntity) {
+        viewModelScope.launch {
+            val crew = repository.getCrew(crewId) ?: return@launch
+            val updated = change(crew, System.currentTimeMillis())
+            if (updated != crew) repository.updateCrew(updated)
         }
     }
 
@@ -523,13 +582,52 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteMoisturePoint(id) }
     }
 
-    fun addEquipment(roomId: Long, type: String, label: String) {
+    /** Places a machine. With a fleet unit, its type, tag, amps and day rate come from the fleet record. */
+    /** [onResult] gets false when the fleet unit was already placed on a job in the meantime. */
+    fun addEquipment(
+        roomId: Long,
+        type: String,
+        label: String,
+        fleetUnitId: Long? = null,
+        circuit: String = "",
+        onResult: (Boolean) -> Unit = {}
+    ) {
         val projId = _activeProject.value?.id ?: return
         viewModelScope.launch {
-            repository.addEquipment(
-                EquipmentEntity(projectId = projId, roomId = roomId, type = type, label = label.trim().ifEmpty { type })
+            val unit = fleetUnitId?.let { repository.getFleetUnit(it) }
+            val id = repository.addEquipment(
+                EquipmentEntity(
+                    projectId = projId,
+                    roomId = roomId,
+                    type = unit?.type ?: type,
+                    label = unit?.tag ?: label.trim().ifEmpty { type },
+                    fleetUnitId = unit?.id,
+                    circuit = circuit.trim(),
+                    ampDraw = unit?.ampDraw ?: 0.0,
+                    dailyRate = unit?.dailyRate ?: 0.0
+                )
             )
+            onResult(id >= 0)
         }
+    }
+
+    fun saveFleetUnit(unit: FleetUnitEntity) {
+        if (unit.tag.isBlank()) return
+        val clean = unit.copy(
+            tag = unit.tag.trim(),
+            model = unit.model.trim(),
+            serial = unit.serial.trim(),
+            notes = unit.notes.trim(),
+            ampDraw = unit.ampDraw.coerceAtLeast(0.0),
+            dailyRate = unit.dailyRate.coerceAtLeast(0.0)
+        )
+        viewModelScope.launch {
+            if (clean.id == 0L) repository.addFleetUnit(clean) else repository.updateFleetUnit(clean)
+        }
+    }
+
+    fun deleteFleetUnit(unit: FleetUnitEntity) {
+        viewModelScope.launch { repository.deleteFleetUnit(unit) }
     }
 
     /** Marks a running machine as removed now. */
@@ -556,10 +654,108 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repository.deleteTask(id) }
     }
 
+    /**
+     * Adds the standard mitigation steps for the job's worst room category and class,
+     * skipping any step already on the task list. Calls back with how many were added.
+     */
+    private var addingChecklistSteps = false
+
+    fun addChecklistSteps(onDone: (Int) -> Unit = {}) {
+        val projId = _activeProject.value?.id ?: return
+        if (addingChecklistSteps) return
+        val (category, waterClass) = MitigationChecklist.jobCategoryAndClass(_roomsList.value.filter { it.projectId == projId })
+        val titles = MitigationChecklist.stepsFor(category, waterClass).map { it.title }
+        addingChecklistSteps = true
+        viewModelScope.launch {
+            try {
+                // The repository checks the saved list again, so a second tap can't add the steps twice.
+                onDone(repository.addMissingTasks(projId, titles, System.currentTimeMillis()))
+            } finally {
+                addingChecklistSteps = false
+            }
+        }
+    }
+
+    /** Saves a drawn signature as a PNG under the job and records who signed and why. */
+    fun addSignature(
+        signerName: String,
+        signerRole: String,
+        purpose: String,
+        strokes: List<com.restorationai.android.report.SignatureStroke>,
+        widthPx: Int,
+        heightPx: Int,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        val projId = _activeProject.value?.id ?: return
+        if (signerName.isBlank() || strokes.none { it.isNotEmpty() }) return
+        viewModelScope.launch {
+            try {
+                val dir = File(getApplication<Application>().filesDir, "signatures/$projId")
+                val file = withContext(Dispatchers.Default) {
+                    com.restorationai.android.report.SignatureImage.save(
+                        strokes, widthPx, heightPx, File(dir, "${UUID.randomUUID()}.png")
+                    )
+                }
+                repository.addSignature(
+                    SignatureEntity(
+                        projectId = projId,
+                        signerName = signerName.trim(),
+                        signerRole = signerRole,
+                        purpose = purpose,
+                        imagePath = file.absolutePath
+                    )
+                )
+                onResult(true)
+            } catch (e: Exception) {
+                Log.e("AppViewModel", "Could not save signature", e)
+                onResult(false)
+            }
+        }
+    }
+
+    fun deleteSignature(id: Long) {
+        viewModelScope.launch { repository.deleteSignature(id) }
+    }
+
     fun addNote(text: String) {
         val projId = _activeProject.value?.id ?: return
         if (text.isBlank()) return
         viewModelScope.launch { repository.addNote(JobNoteEntity(projectId = projId, text = text.trim())) }
+    }
+
+    // ---------------- Voice field log ----------------
+
+    /** Reads a dictated or typed field log for the open job; [onResult] gets what was found, for the tech to check. */
+    fun readFieldLog(text: String, onResult: (FieldLog) -> Unit) {
+        val names = _roomsList.value.map { it.name }
+        viewModelScope.launch {
+            onResult(GeminiClient.parseFieldLog(text, names))
+        }
+    }
+
+    /**
+     * Saves a checked field log: an air reading when both temperature and RH are there, a moisture
+     * reading when there's a room, a value and a dry goal, a to-do per task and, if asked, the words as a note.
+     * Returns how many things were saved.
+     */
+    fun saveFieldLog(transcript: String, log: FieldLog, roomId: Long?, dryGoal: Double?, keepNote: Boolean): Int {
+        if (_activeProject.value == null) return 0
+        val room = _roomsList.value.firstOrNull { it.id == roomId }
+        var saved = 0
+        if (log.tempF != null && log.rh != null) {
+            addReading("Ambient", room?.name ?: "Job site", log.tempF, log.rh, room?.id)
+            saved++
+        }
+        if (room != null && log.mc != null && dryGoal != null) {
+            addMoisturePoint(room.id, log.material ?: "", log.location ?: "", log.mc, dryGoal)
+            saved++
+        }
+        log.tasks.filter { it.isNotBlank() }.forEach { addTask(it, null); saved++ }
+        if (keepNote && transcript.isNotBlank()) {
+            addNote("Voice log: ${transcript.trim()}")
+            saved++
+        }
+        return saved
     }
 
     fun deleteNote(id: Long) {
@@ -679,7 +875,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             reportTitle = reportTitleFor(reportKind),
             reportBody = reportBody,
             readings = if (project != null) _readingsList.value.filter { it.projectId == project.id } else emptyList(),
-            rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList()
+            rooms = if (project != null) _roomsList.value.filter { it.projectId == project.id } else emptyList(),
+            signatures = if (project != null) _signaturesList.value.filter { it.projectId == project.id } else emptyList(),
+            moisturePoints = if (project != null) _moisturePointsList.value.filter { it.projectId == project.id } else emptyList()
         )
         viewModelScope.launch {
             _isExportingPdf.value = true

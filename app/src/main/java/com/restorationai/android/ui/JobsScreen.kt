@@ -21,7 +21,20 @@ import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -47,13 +60,13 @@ import java.util.concurrent.TimeUnit
 // Formatting helpers
 // ==========================================================
 
-private fun formatDateTime(millis: Long): String =
+internal fun formatDateTime(millis: Long): String =
     SimpleDateFormat("MM/dd/yyyy h:mm a", Locale.US).format(Date(millis))
 
 private fun formatDay(millis: Long): String =
     SimpleDateFormat("EEE MM/dd/yyyy", Locale.US).format(Date(millis))
 
-private fun formatTime(millis: Long): String =
+internal fun formatTime(millis: Long): String =
     SimpleDateFormat("h:mm a", Locale.US).format(Date(millis))
 
 /** Day key in local time, used to group readings by the day they were taken. */
@@ -219,7 +232,11 @@ fun JobDetailsScreen(viewModel: AppViewModel, project: ProjectEntity, onBack: ()
                 JobSection.ROOMS -> RoomsSection(viewModel)
                 JobSection.TASKS -> TasksSection(viewModel, tasks)
                 JobSection.DATES -> DatesSection(viewModel, project, tasks)
-                JobSection.FORMS -> Box(modifier = Modifier.padding(horizontal = 16.dp)) { GeminiAIPortalScreen(viewModel) }
+                JobSection.FORMS -> Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                    SignOffCard(viewModel)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Box(modifier = Modifier.weight(1f)) { GeminiAIPortalScreen(viewModel) }
+                }
                 JobSection.NOTES -> NotesSection(viewModel, project, notes)
             }
         }
@@ -274,6 +291,9 @@ private fun RoomsSection(viewModel: AppViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
+        if (equipment.isNotEmpty()) {
+            item { PowerAndRentalCard(equipment) }
+        }
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -652,30 +672,37 @@ private fun ReadingsTable(readings: List<ReadingEntity>, dryGoalGpp: Double? = n
 
 @Composable
 fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<MoisturePointEntity>) {
-    var dialogFor by remember { mutableStateOf<MoisturePointEntity?>(null) }
+    // A new reading: either at an existing spot (same material and location), or a new spot dropped on the plan.
+    var readingAt by remember { mutableStateOf<MoisturePins.Spot?>(null) }
+    var dropAt by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var adding by remember { mutableStateOf(false) }
+    val spots = remember(points) { MoisturePins.spots(points) }
 
-    Column {
-        if (points.isEmpty()) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        MoisturePinPlan(
+            room = room,
+            spots = spots,
+            onDrop = { x, y -> dropAt = x to y },
+            onPinTap = { readingAt = it }
+        )
+        if (spots.isEmpty()) {
             Text("No moisture points logged in this room yet.", color = SlateTextSecondary, fontSize = 12.sp)
         } else {
-            // One row per marked spot (material + location) showing the latest value, with older values underneath.
-            val bySpot = points.groupBy { it.material to it.location }
-            TableHeader(listOf("Material", "Location", "Value", "Goal"), trailingSpace = true)
-            bySpot.forEach { (_, history) ->
-                val sorted = history.sortedByDescending { it.dateRecorded }
-                val latest = sorted.first()
-                val dry = latest.value <= latest.dryGoal
+            // One row per marked spot showing the latest value, with older values underneath.
+            TableHeader(listOf("Pin", "Material", "Location", "Value", "Goal"), trailingSpace = true)
+            spots.forEach { spot ->
+                val latest = spot.latest
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    Cell("#${spot.number}", if (spot.isPinned) pinColor(spot.status) else SlateTextSecondary)
                     Cell(latest.material)
                     Cell(latest.location.ifEmpty { "-" })
-                    Cell(fmt(latest.value), if (dry) CyberTeal else ElectricAmber)
+                    Cell(fmt(latest.value), pinColor(spot.status))
                     Cell(fmt(latest.dryGoal))
-                    IconButton(onClick = { dialogFor = latest }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Add, contentDescription = "New reading at this spot", tint = CyanAccent, modifier = Modifier.size(16.dp))
+                    IconButton(onClick = { readingAt = spot }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Add, contentDescription = "New reading at pin ${spot.number}", tint = CyanAccent, modifier = Modifier.size(16.dp))
                     }
                 }
-                sorted.forEach { p ->
+                spot.history.forEach { p ->
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 8.dp)) {
                         Text("${formatDateTime(p.dateRecorded)}: ${fmt(p.value)}", color = SlateTextSecondary, fontSize = 10.sp, modifier = Modifier.weight(1f))
                         DeleteIcon("Delete moisture reading") { viewModel.deleteMoisturePoint(p.id) }
@@ -685,31 +712,133 @@ fun MoistureContent(viewModel: AppViewModel, room: RoomEntity, points: List<Mois
         }
         TextButton(onClick = { adding = true }) {
             Icon(Icons.Default.Add, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(16.dp))
-            Text("Add moisture point", color = CyanAccent)
+            Text("Add moisture point without a pin", color = CyanAccent)
         }
     }
 
-    if (adding || dialogFor != null) {
-        val prefill = dialogFor
+    if (adding || readingAt != null || dropAt != null) {
+        val spot = readingAt
+        val drop = dropAt
         MoisturePointDialog(
             onScanMeter = viewModel::scanMeter,
-            initialMaterial = prefill?.material ?: room.floorMaterial,
-            initialLocation = prefill?.location ?: "",
-            initialGoal = prefill?.dryGoal,
-            onDismiss = { adding = false; dialogFor = null },
+            title = when {
+                spot != null -> "Reading at pin #${spot.number}"
+                drop != null -> "New moisture pin"
+                else -> "Moisture reading"
+            },
+            initialMaterial = spot?.material ?: room.floorMaterial,
+            initialLocation = spot?.location ?: "",
+            initialGoal = spot?.latest?.dryGoal,
+            onDismiss = { adding = false; readingAt = null; dropAt = null },
             onConfirm = { material, location, value, goal ->
-                viewModel.addMoisturePoint(room.id, material, location, value, goal)
+                // A re-read keeps the spot's pin where it is; a drop places a new one.
+                val x = drop?.first ?: spot?.x
+                val y = drop?.second ?: spot?.y
+                viewModel.addMoisturePoint(room.id, material, location, value, goal, x, y)
                 adding = false
-                dialogFor = null
+                readingAt = null
+                dropAt = null
             }
+        )
+    }
+}
+
+private fun pinColor(status: MoisturePins.Status): Color = when (status) {
+    MoisturePins.Status.WET -> RedAlert
+    MoisturePins.Status.DRYING -> ElectricAmber
+    MoisturePins.Status.DRY -> CyberTeal
+}
+
+/**
+ * The room drawn to scale (width across, length down) with a 1, 2 or 5 ft grid and numbered pins.
+ * Tap empty floor to drop a pin; tap a pin to log a new reading there.
+ */
+@Composable
+private fun MoisturePinPlan(
+    room: RoomEntity,
+    spots: List<MoisturePins.Spot>,
+    onDrop: (Double, Double) -> Unit,
+    onPinTap: (MoisturePins.Spot) -> Unit
+) {
+    val widthFt = room.widthFt.coerceAtLeast(1)
+    val lengthFt = room.heightFt.coerceAtLeast(1)
+    val ratio = (widthFt.toFloat() / lengthFt).coerceIn(0.6f, 2.5f)
+    val pinRadiusDp = 12.dp
+    val counts = MoisturePins.counts(spots)
+    val latestSpots by androidx.compose.runtime.rememberUpdatedState(spots)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("Wet ${counts[MoisturePins.Status.WET]}", color = RedAlert, fontSize = 11.sp)
+            Text("Drying ${counts[MoisturePins.Status.DRYING]}", color = ElectricAmber, fontSize = 11.sp)
+            Text("Dry ${counts[MoisturePins.Status.DRY]}", color = CyberTeal, fontSize = 11.sp)
+        }
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(ratio)
+                .clip(RoundedCornerShape(6.dp))
+                .background(ObsidianBackground)
+                .pointerInput(room.id) {
+                    detectTapGestures { tap ->
+                        if (size.width == 0 || size.height == 0) return@detectTapGestures
+                        val x = (tap.x / size.width).toDouble()
+                        val y = (tap.y / size.height).toDouble()
+                        val r = pinRadiusDp.toPx() * 1.5
+                        val hit = MoisturePins.hit(latestSpots, x, y, r / size.width, r / size.height)
+                        if (hit != null) onPinTap(hit) else onDrop(MoisturePins.clamp(x), MoisturePins.clamp(y))
+                    }
+                }
+        ) {
+            val ftPx = this.size.width / widthFt
+            val step = if (maxOf(widthFt, lengthFt) > 40) 5 else if (maxOf(widthFt, lengthFt) > 16) 2 else 1
+            val gridColor = SlatePanelBorder
+            var gx = step
+            while (gx < widthFt) {
+                drawLine(gridColor, Offset(gx * ftPx, 0f), Offset(gx * ftPx, this.size.height), strokeWidth = 1f)
+                gx += step
+            }
+            val ftPy = this.size.height / lengthFt
+            var gy = step
+            while (gy < lengthFt) {
+                drawLine(gridColor, Offset(0f, gy * ftPy), Offset(this.size.width, gy * ftPy), strokeWidth = 1f)
+                gy += step
+            }
+            drawRect(CyanAccent, style = Stroke(width = 2.dp.toPx()))
+
+            val radius = pinRadiusDp.toPx()
+            val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.WHITE
+                textSize = 11.dp.toPx()
+                textAlign = android.graphics.Paint.Align.CENTER
+                isFakeBoldText = true
+            }
+            spots.filter { it.isPinned }.forEach { spot ->
+                val c = Offset((spot.x!! * this.size.width).toFloat(), (spot.y!! * this.size.height).toFloat())
+                drawCircle(Color.Black.copy(alpha = 0.5f), radius + 2f, c)
+                drawCircle(pinColor(spot.status), radius, c)
+                drawContext.canvas.nativeCanvas.drawText(
+                    spot.number.toString(),
+                    c.x,
+                    c.y - (textPaint.descent() + textPaint.ascent()) / 2,
+                    textPaint
+                )
+            }
+        }
+        Text(
+            "$widthFt ft wide × $lengthFt ft long. Tap the floor to drop a pin, tap a pin to log a new reading.",
+            color = SlateTextSecondary,
+            fontSize = 11.sp
         )
     }
 }
 
 @Composable
 fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<EquipmentEntity>) {
+    val context = LocalContext.current
     var adding by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SizingCard(room, equipment.filter { it.endTime == null })
         if (equipment.isEmpty()) {
             Text("No equipment placed in this room yet.", color = SlateTextSecondary, fontSize = 12.sp)
         }
@@ -721,6 +850,12 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
                 Column(modifier = Modifier.weight(1f)) {
                     Text("${e.label}: ${e.type}", color = Color.White, fontSize = 12.sp)
                     Text("Start: ${formatDateTime(e.startTime)}", color = SlateTextSecondary, fontSize = 10.sp)
+                    val extras = listOfNotNull(
+                        e.circuit.takeIf { it.isNotBlank() }?.let { "Circuit: $it" },
+                        e.ampDraw.takeIf { it > 0 }?.let { "${fmt(it)} A" },
+                        e.dailyRate.takeIf { it > 0 }?.let { "${money(EquipmentFleet.rental(e, System.currentTimeMillis()))} so far" }
+                    )
+                    if (extras.isNotEmpty()) Text(extras.joinToString(" · "), color = SlateTextSecondary, fontSize = 10.sp)
                     Text(
                         if (end == null) "Running · day ${daysBetween(e.startTime, System.currentTimeMillis())}"
                         else "Removed: ${formatDateTime(end)} · ${daysBetween(e.startTime, end)} days",
@@ -740,10 +875,18 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
         }
     }
     if (adding) {
+        val fleet by viewModel.fleetList.collectAsStateWithLifecycle()
+        val placements by viewModel.runningPlacements.collectAsStateWithLifecycle()
         EquipmentDialog(
             suggestedLabel = "E${equipment.size + 1}",
+            fleet = EquipmentFleet.inShop(fleet, placements.map { it.equipment }),
             onDismiss = { adding = false },
-            onConfirm = { type, label -> viewModel.addEquipment(room.id, type, label); adding = false }
+            onConfirm = { type, label, unitId, circuit ->
+                viewModel.addEquipment(room.id, type, label, unitId, circuit) { placed ->
+                    if (!placed) Toast.makeText(context, "That unit is already on a job. Pick another.", Toast.LENGTH_LONG).show()
+                }
+                adding = false
+            }
         )
     }
 }
@@ -754,6 +897,10 @@ fun EquipmentContent(viewModel: AppViewModel, room: RoomEntity, equipment: List<
 
 @Composable
 private fun TasksSection(viewModel: AppViewModel, tasks: List<TaskEntity>) {
+    val rooms by viewModel.roomsList.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val (jobCat, jobClass) = MitigationChecklist.jobCategoryAndClass(rooms)
+    val missingSteps = MitigationChecklist.missingTitles(jobCat, jobClass, tasks.map { it.title })
     var newTitle by remember { mutableStateOf("") }
     var dueDate by remember { mutableStateOf<Long?>(null) }
     var pickingDate by remember { mutableStateOf(false) }
@@ -781,6 +928,34 @@ private fun TasksSection(viewModel: AppViewModel, tasks: List<TaskEntity>) {
                         enabled = newTitle.isNotBlank(),
                         colors = ButtonDefaults.buttonColors(containerColor = CyanAccent, contentColor = ObsidianBackground)
                     ) { Text("Add") }
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = DarkSlateSurface),
+                border = BorderStroke(1.dp, SlatePanelBorder)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("IICRC mitigation steps", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(
+                            if (missingSteps.isEmpty()) "All steps for Cat $jobCat, Class $jobClass are on the list."
+                            else "${missingSteps.size} steps for Cat $jobCat, Class $jobClass (worst room) aren't on the list yet" +
+                                missingSteps.count { MitigationChecklist.isSafetyStep(it) }.let { n ->
+                                    if (n == 0) "." else ", including $n safety ${if (n == 1) "step" else "steps"}."
+                                },
+                            color = if (missingSteps.any { MitigationChecklist.isSafetyStep(it) }) WarningYellow else SlateTextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                    if (missingSteps.isNotEmpty()) {
+                        TextButton(onClick = {
+                            viewModel.addChecklistSteps { added ->
+                                Toast.makeText(context, "Added $added steps", Toast.LENGTH_SHORT).show()
+                            }
+                        }) { Text("Add steps", color = CyanAccent) }
+                    }
                 }
             }
         }
@@ -890,6 +1065,7 @@ private fun NotesSection(viewModel: AppViewModel, project: ProjectEntity, notes:
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
+        item { FieldLogCard(viewModel) }
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSlateSurface),
@@ -1074,6 +1250,7 @@ private fun RoomReadingDialog(
 @Composable
 private fun MoisturePointDialog(
     onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
+    title: String = "Moisture reading",
     initialMaterial: String,
     initialLocation: String,
     initialGoal: Double?,
@@ -1092,7 +1269,7 @@ private fun MoisturePointDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
-        title = { Text("Moisture reading", color = Color.White) },
+        title = { Text(title, color = Color.White) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 DarkTextField(material, { material = it }, "Material (e.g. Drywall)", Modifier.fillMaxWidth())
@@ -1322,21 +1499,48 @@ private fun SyncStatusRow(viewModel: AppViewModel, project: ProjectEntity) {
 }
 
 @Composable
-private fun EquipmentDialog(suggestedLabel: String, onDismiss: () -> Unit, onConfirm: (String, String) -> Unit) {
+private fun EquipmentDialog(
+    suggestedLabel: String,
+    fleet: List<FleetUnitEntity>,
+    onDismiss: () -> Unit,
+    onConfirm: (type: String, label: String, fleetUnitId: Long?, circuit: String) -> Unit
+) {
     var type by remember { mutableStateOf("Air Mover") }
     var label by remember { mutableStateOf(suggestedLabel) }
+    var circuit by remember { mutableStateOf("") }
+    var unitId by remember { mutableStateOf<Long?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
         title = { Text("Place equipment", color = Color.White) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                ChoiceRow(listOf("Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"), type) { type = it }
-                DarkTextField(label, { label = it }, "Asset tag / name", Modifier.fillMaxWidth())
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (fleet.isNotEmpty()) {
+                    Text("From your fleet (in the shop now)", color = SlateTextSecondary, fontSize = 11.sp)
+                    fleet.forEach { u ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { unitId = if (unitId == u.id) null else u.id },
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            RadioButton(selected = unitId == u.id, onClick = { unitId = if (unitId == u.id) null else u.id }, colors = RadioButtonDefaults.colors(selectedColor = CyanAccent))
+                            Text(
+                                "${u.tag} · ${u.type}" + if (u.model.isNotBlank()) " · ${u.model}" else "",
+                                color = Color.White,
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                    Text("Or enter one that isn't in the fleet:", color = SlateTextSecondary, fontSize = 11.sp)
+                }
+                if (unitId == null) {
+                    ChoiceRow(listOf("Air Mover", "Dehumidifier", "Air Scrubber", "Heater", "Other"), type) { type = it }
+                    DarkTextField(label, { label = it }, "Asset tag / name", Modifier.fillMaxWidth())
+                }
+                DarkTextField(circuit, { circuit = it }, "Circuit (e.g. Kitchen breaker 4), optional", Modifier.fillMaxWidth())
                 Text("Start time is set to now.", color = SlateTextSecondary, fontSize = 11.sp)
             }
         },
-        confirmButton = { TextButton(onClick = { onConfirm(type, label) }) { Text("Place", color = CyanAccent) } },
+        confirmButton = { TextButton(onClick = { onConfirm(type, label, unitId, circuit) }) { Text("Place", color = CyanAccent) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) } }
     )
 }
@@ -1367,7 +1571,7 @@ private fun TextPromptDialog(
 }
 
 @Composable
-private fun ConfirmDialog(title: String, message: String, confirmText: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+internal fun ConfirmDialog(title: String, message: String, confirmText: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DarkSlateSurface,
@@ -1397,7 +1601,7 @@ private fun PickDateDialog(initial: Long?, onDismiss: () -> Unit, onPicked: (Lon
 // ==========================================================
 
 @Composable
-private fun DarkTextField(
+internal fun DarkTextField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -1426,7 +1630,7 @@ private fun DarkTextField(
 }
 
 @Composable
-private fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
+internal fun ChoiceRow(options: List<String>, selected: String, onSelect: (String) -> Unit) {
     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         options.forEach { option ->
             FilterChip(
@@ -1477,5 +1681,232 @@ private fun RowScope.Cell(text: String, color: Color = Color.White) {
 private fun DeleteIcon(description: String, onClick: () -> Unit) {
     IconButton(onClick = onClick, modifier = Modifier.size(32.dp)) {
         Icon(Icons.Default.Delete, contentDescription = description, tint = SlateTextSecondary, modifier = Modifier.size(16.dp))
+    }
+}
+
+// ==========================================================
+// S500 equipment sizing (ported from the web app)
+// ==========================================================
+
+@Composable
+private fun SizingCard(room: RoomEntity, running: List<EquipmentEntity>) {
+    val sizing = EquipmentSizing.forRoom(room)
+    val dehus = running.count { it.type == "Dehumidifier" }
+    val movers = running.count { it.type == "Air Mover" }
+    val scrubbers = running.count { it.type == "Air Scrubber" }
+    Column(
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(ObsidianBackground).padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text("S500 sizing: Cat ${room.waterCategory}, Class ${room.waterClass}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        Text(
+            "${fmt(sizing.cubicFeet, 0)} CF ÷ ${sizing.classFactor} = ${sizing.requiredPpd} PPD (AHAM). " +
+                "Counts assume ${EquipmentSizing.DEFAULT_DEHU_PPD} PPD per dehu and ${EquipmentSizing.DEFAULT_SCRUBBER_CFM} CFM per scrubber.",
+            color = SlateTextSecondary,
+            fontSize = 11.sp
+        )
+        SizingRow("Dehumidifiers", "${sizing.dehumidifiers}", dehus, sizing.dehumidifiers)
+        SizingRow("Air movers", "${sizing.airMoversMin}-${sizing.airMoversMax}", movers, sizing.airMoversMin)
+        if (sizing.containmentSuggested) {
+            SizingRow("Air scrubbers (6 ACH, ${sizing.scrubberCfm} CFM)", "${sizing.scrubbers}", scrubbers, sizing.scrubbers)
+        }
+        if (sizing.specialtyDrying) {
+            Text("Class 4: specialty drying. Treat these counts as a starting point.", color = ElectricAmber, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+private fun SizingRow(label: String, suggested: String, placed: Int, minimum: Int) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = SlateTextSecondary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Text("need $suggested · placed $placed", color = if (placed >= minimum) CyberTeal else ElectricAmber, fontSize = 12.sp)
+    }
+}
+
+// ==========================================================
+// Customer sign-off (ported from the web app's SignaturePad)
+// ==========================================================
+
+private val SIGNER_ROLES = listOf("Property owner", "Tenant", "Property manager", "Technician")
+private val SIGN_PURPOSES = listOf("Work authorization", "Completion sign-off")
+
+@Composable
+private fun SignOffCard(viewModel: AppViewModel) {
+    val context = LocalContext.current
+    val signatures by viewModel.signaturesList.collectAsStateWithLifecycle()
+    var signing by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<SignatureEntity?>(null) }
+    Card(colors = CardDefaults.cardColors(containerColor = DarkSlateSurface), border = BorderStroke(1.dp, SlatePanelBorder)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sign-offs", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                OutlineAction("Get signature") { signing = true }
+            }
+            if (signatures.isEmpty()) {
+                Text("No signatures yet. Signatures go into the exported PDF report.", color = SlateTextSecondary, fontSize = 12.sp)
+            }
+            signatures.forEach { sig ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AsyncImage(
+                        model = File(sig.imagePath),
+                        contentDescription = "Signature of ${sig.signerName}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(width = 96.dp, height = 40.dp).clip(RoundedCornerShape(4.dp)).background(Color.White)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("${sig.signerName} · ${sig.signerRole}", color = Color.White, fontSize = 12.sp)
+                        Text("${sig.purpose} · ${formatDateTime(sig.signedAt)}", color = SlateTextSecondary, fontSize = 10.sp)
+                    }
+                    DeleteIcon("Delete signature") { deleting = sig }
+                }
+            }
+        }
+    }
+    if (signing) {
+        SignaturePadDialog(
+            onDismiss = { signing = false },
+            onSave = { name, role, purpose, strokes, w, h ->
+                viewModel.addSignature(name, role, purpose, strokes, w, h) { saved ->
+                    if (!saved) Toast.makeText(context, "The signature didn't save. Please ask them to sign again.", Toast.LENGTH_LONG).show()
+                }
+                signing = false
+            }
+        )
+    }
+    deleting?.let { sig ->
+        ConfirmDialog(
+            title = "Delete signature?",
+            message = "This removes ${sig.signerName}'s ${sig.purpose.lowercase()} from the job.",
+            confirmText = "Delete",
+            onDismiss = { deleting = null },
+            onConfirm = { viewModel.deleteSignature(sig.id); deleting = null }
+        )
+    }
+}
+
+@Composable
+private fun SignaturePadDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, List<List<Pair<Float, Float>>>, Int, Int) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf(SIGNER_ROLES[0]) }
+    var purpose by remember { mutableStateOf(SIGN_PURPOSES[0]) }
+    val strokes = remember { mutableStateListOf<List<Offset>>() }
+    var current by remember { mutableStateOf<List<Offset>>(emptyList()) }
+    var padSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val hasInk = strokes.isNotEmpty() || current.isNotEmpty()
+    val canSave = name.isNotBlank() && hasInk
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Card(
+            modifier = Modifier.fillMaxWidth(0.95f),
+            colors = CardDefaults.cardColors(containerColor = DarkSlateSurface)
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Get signature", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                DarkTextField(name, { name = it }, "Signer name", Modifier.fillMaxWidth())
+                ChoiceRow(SIGNER_ROLES, role) { role = it }
+                ChoiceRow(SIGN_PURPOSES, purpose) { purpose = it }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(8.dp)).background(Color.White)
+                        .onSizeChanged { padSize = it }
+                        .pointerInput(Unit) {
+                            detectTapGestures { strokes.add(listOf(it)) }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { current = listOf(it) },
+                                onDrag = { change, _ -> current = current + change.position },
+                                onDragEnd = { strokes.add(current); current = emptyList() },
+                                onDragCancel = { strokes.add(current); current = emptyList() }
+                            )
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        (strokes + listOf(current)).filter { it.isNotEmpty() }.forEach { points ->
+                            if (points.size == 1) {
+                                drawCircle(Color.Black, radius = 1.5.dp.toPx(), center = points[0])
+                            } else {
+                                val path = Path().apply {
+                                    moveTo(points[0].x, points[0].y)
+                                    points.drop(1).forEach { lineTo(it.x, it.y) }
+                                }
+                                drawPath(path, Color.Black, style = stroke)
+                            }
+                        }
+                    }
+                    if (!hasInk) {
+                        Text("Sign here", color = Color.Gray, modifier = Modifier.align(Alignment.Center))
+                    }
+                }
+                Text(
+                    "By signing, ${name.ifBlank { "the signer" }} confirms the ${purpose.lowercase()} for this job.",
+                    color = SlateTextSecondary,
+                    fontSize = 11.sp
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { strokes.clear(); current = emptyList() }) { Text("Clear", color = SlateTextSecondary) }
+                    Spacer(modifier = Modifier.weight(1f))
+                    TextButton(onClick = onDismiss) { Text("Cancel", color = SlateTextSecondary) }
+                    TextButton(
+                        enabled = canSave,
+                        onClick = {
+                            val all = (strokes + listOf(current)).filter { it.isNotEmpty() }
+                                .map { pts -> pts.map { it.x to it.y } }
+                            onSave(name, role, purpose, all, padSize.width, padSize.height)
+                        }
+                    ) { Text("Save", color = if (canSave) CyanAccent else SlateTextSecondary) }
+                }
+            }
+        }
+    }
+}
+
+internal fun money(v: Double): String = String.format(Locale.US, "$%,.2f", v)
+
+/** Job-wide circuit load for running machines (15 A breakers, 12 A continuous) and rental so far. */
+@Composable
+private fun PowerAndRentalCard(equipment: List<EquipmentEntity>) {
+    val now = System.currentTimeMillis()
+    val circuits = EquipmentFleet.circuits(equipment)
+    val running = equipment.count { it.endTime == null }
+    val rental = EquipmentFleet.jobRental(equipment, now)
+    val perDay = EquipmentFleet.dailyRate(equipment)
+    val worst = circuits.firstOrNull()?.load
+    val border = when (worst) {
+        EquipmentFleet.Load.OVER -> RedAlert
+        EquipmentFleet.Load.NEAR -> ElectricAmber
+        else -> SlatePanelBorder
+    }
+    Card(colors = CardDefaults.cardColors(containerColor = DarkSlateSurface), border = BorderStroke(1.dp, border)) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Power and rental", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            Text(
+                "$running running" +
+                    (if (perDay > 0) ", ${money(perDay)} a day" else "") +
+                    (if (rental > 0) ", ${money(rental)} billed so far" else ""),
+                color = SlateTextSecondary,
+                fontSize = 11.sp
+            )
+            circuits.forEach { c ->
+                val color = when (c.load) {
+                    EquipmentFleet.Load.OVER -> RedAlert
+                    EquipmentFleet.Load.NEAR -> ElectricAmber
+                    EquipmentFleet.Load.OK -> CyberTeal
+                    EquipmentFleet.Load.UNKNOWN -> SlateTextSecondary
+                }
+                val missing = if (c.unitsWithoutAmps > 0) ", ${c.unitsWithoutAmps} without amps entered" else ""
+                Text(
+                    if (c.load == EquipmentFleet.Load.UNKNOWN) "${c.name}: ${c.units} units$missing"
+                    else "${c.name}: ${fmt(c.amps)} A on ${c.units} units, ${c.load.label}$missing",
+                    color = color,
+                    fontSize = 12.sp
+                )
+            }
+        }
     }
 }
