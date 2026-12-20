@@ -46,7 +46,7 @@ The APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it with
 
 ## Genkit backend (AI reports and field-log reading)
 
-AI calls go through Genkit flows in `functions/`, deployed as Firebase callable functions. The Gemini key stays in Secret Manager; nothing secret ships in the APK. If Firebase isn't configured, the app falls back to the debug key (debug builds) or the offline generator, as before.
+AI calls go through Genkit flows in `functions/`, deployed as Firebase callable functions. The deployed Gemini key stays in Secret Manager; debug builds may still contain the local debug key. If Firebase isn't configured, the app falls back to the debug key (debug builds) or the offline generator, as before.
 
 Flows: `dailyNarrative` (daily narrative / compliance / billing / analytics reports) and `parseFieldLog` (dictated field log → room, temp/RH, MC reading, tasks).
 
