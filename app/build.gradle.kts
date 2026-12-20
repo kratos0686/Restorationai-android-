@@ -40,6 +40,15 @@ android {
     // on this device only (the app works fully offline either way).
     val apiBaseUrl = (providers.gradleProperty("apiBaseUrl").orNull ?: localEnv["API_BASE_URL"]).orEmpty()
     buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
+
+    // Firebase client config for the Genkit callable functions (functions/ folder). These are public
+    // client identifiers, not secrets; the Gemini key stays server-side in Secret Manager. All three
+    // empty means Genkit is off and the app uses the debug key / offline generator as before.
+    fun env(prop: String, key: String) = (providers.gradleProperty(prop).orNull ?: localEnv[key]).orEmpty()
+    buildConfigField("String", "FIREBASE_PROJECT_ID", "\"${env("firebaseProjectId", "FIREBASE_PROJECT_ID")}\"")
+    buildConfigField("String", "FIREBASE_APP_ID", "\"${env("firebaseAppId", "FIREBASE_APP_ID")}\"")
+    buildConfigField("String", "FIREBASE_API_KEY", "\"${env("firebaseApiKey", "FIREBASE_API_KEY")}\"")
+    buildConfigField("String", "FUNCTIONS_REGION", "\"${env("functionsRegion", "FUNCTIONS_REGION").ifEmpty { "us-central1" }}\"")
     manifestPlaceholders["usesCleartextTraffic"] = "false"
   }
 
@@ -121,6 +130,9 @@ dependencies {
   implementation(libs.coil.compose)
   implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
+  implementation(libs.firebase.auth)
+  implementation(libs.firebase.functions)
+  implementation(libs.kotlinx.coroutines.play.services)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
   implementation(libs.logging.interceptor)
