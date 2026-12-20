@@ -28,6 +28,9 @@ object GeminiClient {
      * developer's local .env); release builds always use the offline fallback until
      * Gemini calls are routed through a backend.
      */
+    /** True when some AI path is available: the Genkit backend or a debug key. */
+    fun aiAvailable(): Boolean = GenkitClient.enabled || hasValidKey()
+
     fun hasValidKey(): Boolean {
         val key = BuildConfig.GEMINI_API_KEY
         return key.isNotEmpty() && key != "MY_GEMINI_API_KEY"
@@ -43,6 +46,13 @@ object GeminiClient {
         readingsSummary: String,
         promptChoice: String // "narrative", "compliance", "billing"
     ): String = withContext(Dispatchers.IO) {
+        if (GenkitClient.enabled) {
+            try {
+                return@withContext GenkitClient.dailyNarrative(projectName, address, notes, readingsSummary, promptChoice)
+            } catch (e: Exception) {
+                Log.w(TAG, "Genkit dailyNarrative failed, falling back", e)
+            }
+        }
         if (!hasValidKey()) {
             // High-fidelity fallback generator if API key is absent
             Log.w(TAG, "Gemini API key is missing. Using local fallback routine.")
@@ -174,6 +184,14 @@ object GeminiClient {
      */
     suspend fun parseFieldLog(text: String, roomNames: List<String>): FieldLog = withContext(Dispatchers.IO) {
         val local = FieldLogParser.parse(text, roomNames)
+        if (GenkitClient.enabled) {
+            try {
+                val answer = GenkitClient.parseFieldLog(text, roomNames)
+                FieldLogParser.fromGeminiJson(answer, roomNames)?.let { return@withContext FieldLogParser.merge(it, local) }
+            } catch (e: Exception) {
+                Log.w(TAG, "Genkit parseFieldLog failed, falling back", e)
+            }
+        }
         if (!hasValidKey()) return@withContext local
         try {
             fun prop(type: String) = JSONObject().put("type", type).put("nullable", true)

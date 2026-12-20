@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import com.restorationai.android.data.GenkitClient
 import com.restorationai.android.sync.SyncScheduler
 import com.restorationai.android.ui.AppViewModel
 import com.restorationai.android.ui.RestorationAppMainView
@@ -19,6 +20,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Genkit flows on Firebase (no-op until FIREBASE_* is set in .env)
+        GenkitClient.init(applicationContext)
         // Background sweep for any job with unsent changes (no-op until API_BASE_URL is set)
         SyncScheduler.schedulePeriodic(applicationContext)
         enableEdgeToEdge()

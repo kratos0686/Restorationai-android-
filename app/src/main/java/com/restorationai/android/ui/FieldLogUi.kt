@@ -90,7 +90,7 @@ internal fun FieldLogCard(viewModel: AppViewModel) {
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (GeminiClient.hasValidKey()) "Read by Gemini, with the phone as backup" else "Read on the phone",
+                    if (GeminiClient.aiAvailable()) "Read by Gemini, with the phone as backup" else "Read on the phone",
                     color = SlateTextSecondary,
                     fontSize = 10.sp,
                     modifier = Modifier.weight(1f)

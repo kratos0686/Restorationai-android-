@@ -43,3 +43,25 @@ The APK lands at `app/build/outputs/apk/debug/app-debug.apk`. Install it with
 - **Photos:** open a room on a job, expand **Photos**, tap **Take photo**. Photos are shrunk to 2048 px / 2 MB and kept on the phone.
 - **Scan meter:** in **Add reading** or **Moisture reading**, tap **Scan meter** and photograph the meter display. The numbers are filled in for you to check; nothing saves until you tap Save. Reading happens on the phone (ML Kit) and works offline.
 - **Sync:** off until a backend address is set. Build with `-PapiBaseUrl=https://your-server/api/` (or `API_BASE_URL=` in `.env`), then tap the cloud line under a job's title to link it to its web project id. Every save is queued and sent when there is a network. See `docs/android-sync-status.md` for what is still stubbed.
+
+## Genkit backend (AI reports and field-log reading)
+
+AI calls go through Genkit flows in `functions/`, deployed as Firebase callable functions. The deployed Gemini key stays in Secret Manager; debug builds may still contain the local debug key. If Firebase isn't configured, the app falls back to the debug key (debug builds) or the offline generator, as before.
+
+Flows: `dailyNarrative` (daily narrative / compliance / billing / analytics reports) and `parseFieldLog` (dictated field log → room, temp/RH, MC reading, tasks).
+
+**One-time setup** (Firebase project `gen-lang-client-0289292847`, see `.firebaserc`):
+
+1. Firebase console → Authentication → Sign-in method → enable **Anonymous** (the functions only accept signed-in callers).
+2. Project settings → Your apps → add an Android app with package `com.restorationai.android`. Copy its **App ID**, **Project ID** and **Web API key** into `.env` as `FIREBASE_APP_ID`, `FIREBASE_PROJECT_ID`, `FIREBASE_API_KEY`. No `google-services.json` needed.
+3. Deploy (needs the Blaze plan for Cloud Functions + Secret Manager):
+
+```bash
+npm i -g firebase-tools && firebase login
+cd functions && npm install
+firebase functions:secrets:set GEMINI_API_KEY   # paste the key when prompted
+npm run deploy
+```
+
+**Test flows locally** with the Genkit Developer UI: `cd functions && GEMINI_API_KEY=... npm run genkit:ui`, then open http://localhost:4000.
+Traces from deployed flows show up in Firebase console → Genkit.
