@@ -24,3 +24,15 @@ debug.keystore
 *.jks
 *.keystore
 *.keystore.base64
+
+# Kotlin Multiplatform modules and the iOS app
+**/build/
+!src/**/build/
+xcuserdata
+*.xcodeproj/*
+!*.xcodeproj/project.pbxproj
+!*.xcodeproj/xcshareddata/
+!*.xcodeproj/project.xcworkspace/
+!*.xcworkspace/contents.xcworkspacedata
+**/xcshareddata/WorkspaceSettings.xcsettings
+node_modules/

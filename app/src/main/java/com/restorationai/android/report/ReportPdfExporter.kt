@@ -16,7 +16,8 @@ import android.text.TextUtils
 import androidx.core.content.FileProvider
 import com.restorationai.android.data.ProjectEntity
 import com.restorationai.android.data.ReadingEntity
-import com.restorationai.android.data.EquipmentSizing
+import com.restorationai.core.EquipmentSizing
+import com.restorationai.android.data.forRoom
 import com.restorationai.android.data.MoisturePins
 import com.restorationai.android.data.MoisturePointEntity
 import com.restorationai.android.data.RoomEntity

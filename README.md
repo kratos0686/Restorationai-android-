@@ -65,3 +65,24 @@ npm run deploy
 
 **Test flows locally** with the Genkit Developer UI: `cd functions && GEMINI_API_KEY=... npm run genkit:ui`, then open http://localhost:4000.
 Traces from deployed flows show up in Firebase console → Genkit.
+
+## Kotlin Multiplatform (desktop, web, iOS, server)
+
+The Android field app is `:app`. Next to it, one Gradle build also holds the Kotlin Multiplatform modules brought over from `android-restoration-AI-`:
+
+| Module | What it is |
+| --- | --- |
+| `core/` | Pure Kotlin shared by every target, `:app` included: `Psychrometrics` (GPP, dew point) and `EquipmentSizing` |
+| `shared/` | Compose Multiplatform UI used by the desktop, web and iOS apps |
+| `desktopApp/` | Desktop app (`./gradlew :desktopApp:run`) |
+| `webApp/` | Web app (`./gradlew :webApp:wasmJsBrowserDevelopmentRun`, or `jsBrowserDevelopmentRun` for older browsers) |
+| `server/` | Ktor server (`./gradlew :server:run`, then `GET /psychrometrics?tempF=72&rh=50`) |
+| `iosApp/` | Xcode project for iOS; open it in Xcode on a Mac |
+
+Tests: `./gradlew :core:jvmTest :core:testAndroidHostTest :server:test`. iOS targets only build on macOS.
+
+## Firestore rules
+
+`firestore.rules` (default-deny, verified sign-in, owner checks) and its spec in `docs/firestore/` came from the Dec 23 Firebase setup for project `gen-lang-client-0289292847`. `firebase.json` points at them, but `npm run deploy` in `functions/` still deploys only the functions. Deploying the rules is a separate `firebase deploy --only firestore:rules`.
+
+`firestore/firestore.rules.test.ts` is a quick check (`node --experimental-strip-types --test firestore/firestore.rules.test.ts`); it doesn't run the rules in the Firestore emulator yet.

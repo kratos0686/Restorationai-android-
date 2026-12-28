@@ -1,4 +1,4 @@
-package com.restorationai.android.data
+package com.restorationai.core
 
 import kotlin.math.ceil
 import kotlin.math.max
@@ -13,6 +13,7 @@ import kotlin.math.max
  * - HEPA air scrubber: 6 air changes an hour, so CFM = volume x 6 / 60.
  *   Suggested for Category 2 and 3 water, where containment is expected.
  *
+ * Lives in :core so the Android app, desktop, web, iOS and the server share one formula.
  * Ported from the web app's src/utils/equipmentSizing.ts (removed with web/; still in git history).
  * The constants come from the LGR dehumidifier sizing chart and IICRC S500 air mover guidance above,
  * which is where to check them. The web version raised any ceiling under 6 ft to 6 ft; here the
@@ -94,12 +95,4 @@ object EquipmentSizing {
             specialtyDrying = waterClass >= 4
         )
     }
-
-    fun forRoom(room: RoomEntity): Result = calculate(
-        widthFt = room.widthFt.toDouble(),
-        lengthFt = room.heightFt.toDouble(),
-        ceilingHeightFt = room.ceilingHeightFt,
-        waterClass = room.waterClass,
-        waterCategory = room.waterCategory
-    )
 }
