@@ -16,6 +16,14 @@ class PsychrometricsTest {
   }
 
   @Test
+  fun saturatedVaporPressure_matchesChart() {
+    // ASHRAE saturation pressures: 0.363 inHg at 50 °F, 0.79 at 72 °F, 1.933 at 100 °F.
+    near(0.79, Psychrometrics.calculateSaturatedVaporPressure(72.0), 0.01)
+    near(0.363, Psychrometrics.calculateSaturatedVaporPressure(50.0), 0.01)
+    near(1.933, Psychrometrics.calculateSaturatedVaporPressure(100.0), 0.02)
+  }
+
+  @Test
   fun gpp_risesWithHumidity() {
     val dry = Psychrometrics.calculateGPP(72.0, 30.0)
     val wet = Psychrometrics.calculateGPP(72.0, 80.0)

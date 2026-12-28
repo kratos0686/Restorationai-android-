@@ -27,11 +27,14 @@ object Psychrometrics {
 
     /**
      * Calculates Saturated Vapor Pressure (Pws) in inches of Mercury (inHg).
-     * Standard Antoine or Magnus-type estimation optimized for HVAC/Restoration.
+     * Magnus formula over water (Alduchov & Eskridge constants), hPa converted to inHg.
+     * About 0.79 inHg at 72 °F. (The earlier exp(16.54 - 3985 / (T + 389.5)) gave ~2700 inHg,
+     * so GPP always came out as 0.)
      */
     fun calculateSaturatedVaporPressure(temperatureF: Double): Double {
-        // T must be in Fahrenheit
-        return exp(16.54 - 3985.0 / (temperatureF + 389.5))
+        val tempC = (temperatureF - 32.0) * 5.0 / 9.0
+        val hPa = 6.1094 * exp(17.625 * tempC / (tempC + 243.04))
+        return hPa * 0.0295300
     }
 
     /**
