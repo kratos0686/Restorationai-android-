@@ -1,5 +1,6 @@
 package com.restorationai.android.data
 
+import com.restorationai.core.EquipmentSizing
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

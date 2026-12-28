@@ -2,6 +2,8 @@
 
 package com.restorationai.android.ui
 
+import com.restorationai.core.EquipmentSizing
+import com.restorationai.core.Psychrometrics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable

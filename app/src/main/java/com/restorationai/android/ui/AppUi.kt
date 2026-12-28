@@ -39,7 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.restorationai.android.data.AgentLogEntity
 import com.restorationai.android.data.EventLogEntity
 import com.restorationai.android.data.ProjectEntity
-import com.restorationai.android.data.Psychrometrics
+import com.restorationai.core.Psychrometrics
 import com.restorationai.android.data.ReadingEntity
 import com.restorationai.android.data.RoomEntity
 import com.restorationai.android.data.ServiceAgentEntity
