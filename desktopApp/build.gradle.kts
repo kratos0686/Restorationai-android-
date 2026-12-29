@@ -8,6 +8,8 @@ plugins {
 
 dependencies {
   implementation(project(":shared"))
+  // Native Skiko rendering for the OS doing the build; without it :desktopApp:run can't open a window.
+  implementation(compose.desktop.currentOs)
   implementation(libs.cmp.ui)
   implementation(libs.kotlinx.coroutines.swing)
 }

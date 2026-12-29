@@ -75,12 +75,23 @@ jobs:
           if-no-files-found: ignore
 
   firestore-rules:
+    # Runs firestore.rules in the Firestore emulator (offline demo project; nothing deployed).
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: firestore
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"  # Firestore emulator; firebase-tools 15 still runs on 21
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Firestore rules checks
-        run: node --experimental-strip-types --test firestore/firestore.rules.test.ts
+          cache: npm
+          cache-dependency-path: firestore/package-lock.json
+      - run: npm ci
+      - name: Firestore rules tests (emulator)
+        run: npm test

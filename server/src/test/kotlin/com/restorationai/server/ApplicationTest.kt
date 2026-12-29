@@ -26,4 +26,29 @@ class ApplicationTest {
     assertTrue(ok.bodyAsText().contains("dewPointF=70.0"), ok.bodyAsText())
     assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=x").status)
   }
+
+  @Test
+  fun psychrometricsDocumentedExample() = testApplication {
+    application { module() }
+    val response = client.get("/psychrometrics?tempF=72&rh=50")
+    assertEquals(HttpStatusCode.OK, response.status)
+    assertEquals("gpp=58.2 dewPointF=52.3", response.bodyAsText())
+  }
+
+  @Test
+  fun psychrometricsRejectsNonFiniteInput() = testApplication {
+    application { module() }
+    for (q in listOf("tempF=NaN&rh=50", "tempF=72&rh=NaN", "tempF=Infinity&rh=50", "tempF=72&rh=-Infinity")) {
+      assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?$q").status, q)
+    }
+  }
+
+  @Test
+  fun psychrometricsRejectsHumidityOutOfRange() = testApplication {
+    application { module() }
+    assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=72&rh=-1").status)
+    assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=72&rh=150").status)
+    assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=72&rh=0").status)
+    assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=72&rh=100").status)
+  }
 }
