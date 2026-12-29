@@ -51,4 +51,14 @@ class ApplicationTest {
     assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=72&rh=0").status)
     assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=72&rh=100").status)
   }
+
+  @Test
+  fun psychrometricsRejectsTemperatureOutOfRange() = testApplication {
+    application { module() }
+    assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=1000&rh=50").status)
+    assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=-51&rh=50").status)
+    assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=-50&rh=50").status)
+    assertEquals(HttpStatusCode.OK, client.get("/psychrometrics?tempF=250&rh=1").status)
+    assertEquals(HttpStatusCode.BadRequest, client.get("/psychrometrics?tempF=250&rh=50").status)
+  }
 }

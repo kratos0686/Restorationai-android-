@@ -33,6 +33,16 @@ fun Application.module() {
         call.respondText("rh must be between 0 and 100", status = HttpStatusCode.BadRequest)
         return@get
       }
+      // Same range the Firestore rules accept for a reading; outside it the formulas give nonsense.
+      if (t < -50.0 || t > 250.0) {
+        call.respondText("tempF must be between -50 and 250", status = HttpStatusCode.BadRequest)
+        return@get
+      }
+      // Above about 212 °F at high RH the vapor pressure passes sea-level air pressure, and GPP would come back as 0.
+      if (Psychrometrics.calculateVaporPressure(t, rh) >= 29.921) {
+        call.respondText("tempF and rh describe air that can't exist at sea level", status = HttpStatusCode.BadRequest)
+        return@get
+      }
       val gpp = Psychrometrics.calculateGPP(t, rh)
       val dp = Psychrometrics.calculateDewPointF(t, rh)
       call.respondText("gpp=${round1(gpp)} dewPointF=${round1(dp)}")

@@ -85,4 +85,4 @@ Tests: `./gradlew :core:jvmTest :core:testAndroidHostTest :server:test`. iOS tar
 
 `firestore.rules` (default-deny, verified sign-in, owner checks) and its spec in `docs/firestore/` came from the Dec 23 Firebase setup for project `gen-lang-client-0289292847`. `firebase.json` points at them, but `npm run deploy` in `functions/` still deploys only the functions. Deploying the rules is a separate `firebase deploy --only firestore:rules`.
 
-`firestore/firestore.rules.test.ts` runs the real `firestore.rules` in the Firestore emulator against an offline `demo-` project, so nothing touches the live database: `cd firestore && npm ci && npm test` (needs Java 21+ and Node 22+). CI runs the same command.
+`firestore/firestore.rules.test.ts` runs the real `firestore.rules` in the Firestore emulator against an offline `demo-` project, so nothing touches the live database: `cd firestore && npm ci && npm test` (needs Java 21+ and Node 22.6+, the first Node with `--experimental-strip-types`). CI runs the same command.

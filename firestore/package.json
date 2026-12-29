@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.6"
   },
   "scripts": {
     "test": "firebase emulators:exec --only firestore --project demo-restorationai --config ./firebase.test.json \"node --experimental-strip-types --test firestore.rules.test.ts\""
