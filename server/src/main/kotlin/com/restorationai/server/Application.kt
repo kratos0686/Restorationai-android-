@@ -19,12 +19,18 @@ fun main() {
 fun Application.module() {
   routing {
     get("/") { call.respondText(sayHello("Ktor")) }
-    // GET /psychrometrics?tempF=72&rh=50 -> "gpp=58.3 dewPointF=52.5"
+    // GET /psychrometrics?tempF=72&rh=50 -> "gpp=58.2 dewPointF=52.3"
     get("/psychrometrics") {
       val t = call.request.queryParameters["tempF"]?.toDoubleOrNull()
       val rh = call.request.queryParameters["rh"]?.toDoubleOrNull()
-      if (t == null || rh == null) {
-        call.respondText("tempF and rh are required numbers", status = HttpStatusCode.BadRequest)
+      // toDoubleOrNull() accepts "NaN" and "Infinity", and Psychrometrics clamps RH, so bad input
+      // would otherwise come back as a plausible reading. Reject it here instead.
+      if (t == null || rh == null || !t.isFinite() || !rh.isFinite()) {
+        call.respondText("tempF and rh are required finite numbers", status = HttpStatusCode.BadRequest)
+        return@get
+      }
+      if (rh < 0.0 || rh > 100.0) {
+        call.respondText("rh must be between 0 and 100", status = HttpStatusCode.BadRequest)
         return@get
       }
       val gpp = Psychrometrics.calculateGPP(t, rh)
