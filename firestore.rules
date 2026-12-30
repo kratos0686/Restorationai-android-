@@ -39,7 +39,7 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'displayName', 'companyId', 'role', 'createdAt', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'displayName', 'companyId', 'role', 'createdAt', 'updatedAt']) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 && data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.uid == request.auth.uid &&
+        (data.uid == request.auth.uid || isAdmin()) &&
         data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
         data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 64 && data.companyId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.role is string && data.role.size() <= 32 && data.role in ['SuperAdmin', 'CompanyAdmin', 'Technician'] &&
@@ -60,7 +60,7 @@ service cloud.firestore {
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.ownerId == request.auth.uid &&
+        (data.ownerId == request.auth.uid || isAdmin()) &&
         data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 64 && data.companyId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
         data.lossAddress is string && data.lossAddress.size() >= 1 && data.lossAddress.size() <= 300 &&
@@ -80,7 +80,7 @@ service cloud.firestore {
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128 && data.projectId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.ownerId == request.auth.uid &&
+        (data.ownerId == request.auth.uid || isAdmin()) &&
         data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 100 &&
         data.tempF is number && data.tempF >= -50 && data.tempF <= 250 &&
         data.rhPercent is number && data.rhPercent >= 0 && data.rhPercent <= 100 &&
@@ -103,7 +103,7 @@ service cloud.firestore {
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.projectId is string && data.projectId.size() >= 1 && data.projectId.size() <= 128 && data.projectId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.ownerId == request.auth.uid &&
+        (data.ownerId == request.auth.uid || isAdmin()) &&
         data.type is string && data.type.size() <= 32 && data.type in ['LGR_DEHU', 'AIR_MOVER', 'HEPA_SCRUBBER', 'INJECTIDRY'] &&
         data.serialNumber is string && data.serialNumber.size() >= 1 && data.serialNumber.size() <= 64 &&
         data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 100 &&
@@ -128,7 +128,7 @@ service cloud.firestore {
         ]) &&
         data.id is string && data.id.size() >= 1 && data.id.size() <= 128 && data.id.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
-        data.ownerId == request.auth.uid &&
+        (data.ownerId == request.auth.uid || isAdmin()) &&
         data.companyId is string && data.companyId.size() >= 1 && data.companyId.size() <= 64 && data.companyId.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.callsign is string && data.callsign.size() >= 1 && data.callsign.size() <= 64 &&
         data.leadTech is string && data.leadTech.size() >= 1 && data.leadTech.size() <= 100 &&
