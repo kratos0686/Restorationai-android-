@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc",
     "genkit:ui": "genkit start -- npx tsx --watch src/index.ts",
-    "deploy": "npm run build && firebase deploy --only functions"
+    "deploy": "npm run build && firebase deploy --only functions",
+    "test": "firebase emulators:exec --only firestore --project demo-restorationai --config ../firestore/firebase.test.json \"tsx --test test/*.test.ts\""
   },
   "dependencies": {
     "@genkit-ai/google-genai": "^1.45.0",
@@ -17,6 +18,7 @@
     "genkit": "^1.45.0"
   },
   "devDependencies": {
+    "firebase-tools": "^15.40.0",
     "genkit-cli": "^1.46.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2"
