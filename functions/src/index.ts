@@ -8,7 +8,11 @@
 import { genkit, z } from "genkit";
 import { googleAI } from "@genkit-ai/google-genai";
 import { onCallGenkit } from "firebase-functions/https";
+import { onDocumentDeleted } from "firebase-functions/firestore";
 import { defineSecret } from "firebase-functions/params";
+import { getApps, initializeApp } from "firebase-admin/app";
+import { getFirestore } from "firebase-admin/firestore";
+import { deleteProjectChildren } from "./projectCleanup.js";
 
 const geminiApiKey = defineSecret("GEMINI_API_KEY");
 
@@ -142,3 +146,11 @@ const callableOpts = {
 
 export const dailyNarrative = onCallGenkit(callableOpts, dailyNarrativeFlow);
 export const parseFieldLog = onCallGenkit(callableOpts, parseFieldLogFlow);
+
+// ---------------------------------------------------------------- project cleanup
+
+// When a project is deleted, delete its moisture readings and deployed equipment too.
+export const cleanUpDeletedProject = onDocumentDeleted("projects/{projectId}", async (event) => {
+  if (getApps().length === 0) initializeApp();
+  await deleteProjectChildren(getFirestore(), event.params.projectId);
+});

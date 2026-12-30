@@ -86,3 +86,5 @@ Tests: `./gradlew :core:jvmTest :core:testAndroidHostTest :server:test`. iOS tar
 `firestore.rules` (default-deny, verified sign-in, owner checks) and its spec in `docs/firestore/` came from the Dec 23 Firebase setup for project `gen-lang-client-0289292847`. `firebase.json` points at them, but `npm run deploy` in `functions/` still deploys only the functions. Deploying the rules is a separate `firebase deploy --only firestore:rules`.
 
 `firestore/firestore.rules.test.ts` runs the real `firestore.rules` in the Firestore emulator against an offline `demo-` project, so nothing touches the live database: `cd firestore && npm ci && npm test` (needs Java 21+ and Node 22.6+, the first Node with `--experimental-strip-types`). CI runs the same command.
+
+Deleting a project also deletes its `readings` and `equipment` subcollections: the `cleanUpDeletedProject` trigger in `functions/` does it after the project document is gone, because Firestore never deletes subcollections on its own. It takes effect once the functions are deployed. Test it with `cd functions && npm ci && npm test`.
