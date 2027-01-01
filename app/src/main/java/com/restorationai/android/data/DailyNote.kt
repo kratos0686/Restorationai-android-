@@ -16,6 +16,10 @@ object DailyNote {
         append(logged.ifBlank { "Nothing logged yet." }.trimEnd())
     }
 
+    /** The note without markdown marks, for reading on the phone and pasting into another app. */
+    fun plain(note: String): String =
+        note.lines().joinToString("\n") { it.replace(Regex("^#+\\s*"), "").replace("**", "") }.trim()
+
     /** What the AI is told. The same rule applies: only what was logged. */
     fun prompt(projectName: String, address: String, notes: String, logged: String): String = """
 Write a daily note for a water damage mitigation job. An insurance adjuster will read it.

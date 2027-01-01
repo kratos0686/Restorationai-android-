@@ -1,6 +1,7 @@
 package com.restorationai.android
 
 import android.app.Application
+import android.os.Looper
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -24,6 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -55,12 +57,13 @@ class FieldTabsTest {
     }
 
     @Test
-    fun everyTabOpensOnAJob() {
+    fun walkThroughTheTabs() {
         val vm = start()
-        // Open a demo job that has rooms; the newest one doesn't.
-        rule.waitUntil(10_000) { vm.projectsList.value.any { it.name.startsWith("Oakwood") } }
+        waitFor { vm.projectsList.value.any { it.name.startsWith("Oakwood") } }
+        // A demo job that has rooms; the newest one doesn't.
         rule.runOnIdle { vm.selectProject(vm.projectsList.value.first { it.name.startsWith("Oakwood") }) }
-        rule.waitUntil(10_000) { vm.roomsList.value.isNotEmpty() && vm.readingsList.value.isNotEmpty() }
+        waitFor { vm.roomsList.value.isNotEmpty() && vm.readingsList.value.isNotEmpty() }
+        rule.waitForIdle()
         shot("jobs")
         rule.onNodeWithTag("tab_CAMERA").performClick()
         rule.onNodeWithText("Take photo").assertIsDisplayed()
@@ -71,30 +74,28 @@ class FieldTabsTest {
         rule.onNodeWithTag("tab_ASSISTANT").performClick()
         rule.onNodeWithText("Voice field log").assertIsDisplayed()
         rule.onNodeWithText("Write daily note").performClick()
-        rule.waitUntil(10_000) { vm.generatedReport.value != null }
-        shot("assistant")
-    }
-
-    @Test
-    fun newJobTakesATypedAddressAndStartsWithNoRooms() {
-        val vm = start()
-        rule.waitUntil(10_000) { vm.activeProject.value != null }
-        // Straight to the view model: Robolectric never goes idle with text fields in a dialog open.
-        rule.runOnIdle { vm.createProject("Unit 306", "100 Lake St, Seattle", "") }
-        rule.waitUntil(10_000) { vm.activeProject.value?.name == "Unit 306" }
+        waitFor { vm.generatedReport.value != null }
         rule.waitForIdle()
+        shot("assistant")
+
+        // A new job keeps the typed address and starts empty. Straight to the view model:
+        // Robolectric never goes idle with text fields in a dialog open.
+        rule.runOnIdle { vm.createProject("Unit 306", "100 Lake St, Seattle", "") }
+        waitFor { vm.activeProject.value?.name == "Unit 306" && vm.levelsList.value.isNotEmpty() }
         assertEquals("100 Lake St, Seattle", vm.activeProject.value?.address)
         assertTrue("no made-up rooms", vm.roomsList.value.isEmpty())
-    }
 
-    @Test
-    fun cameraAsksForAJobFirst() {
-        val vm = start()
-        rule.waitUntil(10_000) { vm.activeProject.value != null }
+        // With no job open, the tabs that save into a job ask for one.
         rule.runOnIdle { vm.clearActiveProject() }
         rule.onNodeWithTag("tab_CAMERA").performClick()
         rule.onNodeWithText("Open a job first").assertIsDisplayed()
-        rule.onAllNodesWithText("Take photo").fetchSemanticsNodes().let { assertTrue(it.isEmpty()) }
+        assertTrue(rule.onAllNodesWithText("Take photo").fetchSemanticsNodes().isEmpty())
+    }
+
+    /** waitUntil alone never runs Robolectric's paused main looper, so database results would not arrive. */
+    private fun waitFor(condition: () -> Boolean) = rule.waitUntil(20_000) {
+        shadowOf(Looper.getMainLooper()).idle()
+        condition()
     }
 
     private fun shot(name: String) = rule.onRoot().captureRoboImage(filePath = "build/outputs/screens/$name.png")

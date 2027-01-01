@@ -26,6 +26,11 @@ class DailyNoteTest {
     }
 
     @Test
+    fun plainNoteHasNoMarkdown() {
+        assertEquals("Daily note: Unit 4\n- Kitchen #2: wet", DailyNote.plain("### Daily note: Unit 4\n- **Kitchen #2**: wet"))
+    }
+
+    @Test
     fun breakerLoadAddsBothMachineTypes() {
         assertEquals(16.5, breakerLoad(4, 2.5, 1, 6.5), 0.0001)
         assertEquals(0.0, breakerLoad(-1, 2.5, 0, 6.5), 0.0001)

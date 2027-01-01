@@ -15,6 +15,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.restorationai.android.data.DailyNote
 import com.restorationai.android.data.GeminiClient
 import com.restorationai.android.report.ReportPdfExporter
 import com.restorationai.android.ui.theme.*
@@ -56,10 +57,11 @@ internal fun DailyNoteCard(viewModel: AppViewModel) {
         ) { Text(if (writing) "Writing..." else if (note == null) "Write daily note" else "Write it again") }
 
         note?.let { text ->
-            Text(text, color = SlateTextPrimary, fontSize = 13.sp, lineHeight = 19.sp)
+            val plain = DailyNote.plain(text)
+            Text(plain, color = SlateTextPrimary, fontSize = 13.sp, lineHeight = 19.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = {
-                    clipboard.setText(AnnotatedString(text))
+                    clipboard.setText(AnnotatedString(plain))
                     Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
                 }, modifier = Modifier.weight(1f)) { Text("Copy", color = CyanAccent) }
                 OutlinedButton(
