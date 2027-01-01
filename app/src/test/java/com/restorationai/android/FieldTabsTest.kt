@@ -2,15 +2,12 @@ package com.restorationai.android
 
 import android.app.Application
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -48,7 +45,10 @@ class FieldTabsTest {
     @Test
     fun everyTabOpensOnAJob() {
         val vm = start()
-        rule.waitUntil(10_000) { vm.activeProject.value != null && vm.roomsList.value.isNotEmpty() }
+        // Open a demo job that has rooms; the newest one doesn't.
+        rule.waitUntil(10_000) { vm.projectsList.value.any { it.name.startsWith("Oakwood") } }
+        rule.runOnIdle { vm.selectProject(vm.projectsList.value.first { it.name.startsWith("Oakwood") }) }
+        rule.waitUntil(10_000) { vm.roomsList.value.isNotEmpty() && vm.readingsList.value.isNotEmpty() }
         shot("jobs")
         rule.onNodeWithTag("tab_CAMERA").performClick()
         rule.onNodeWithText("Take photo").assertIsDisplayed()
@@ -67,12 +67,8 @@ class FieldTabsTest {
     fun newJobTakesATypedAddressAndStartsWithNoRooms() {
         val vm = start()
         rule.waitUntil(10_000) { vm.activeProject.value != null }
-        rule.onNodeWithTag("new_job").performClick()
-        rule.onNodeWithText("Create").assertIsNotEnabled()
-        val fields = rule.onAllNodes(hasSetTextAction())
-        fields[0].performTextInput("Unit 306")
-        fields[1].performTextInput("100 Lake St, Seattle")
-        rule.onNodeWithText("Create").performClick()
+        // Straight to the view model: Robolectric never goes idle with text fields in a dialog open.
+        rule.runOnIdle { vm.createProject("Unit 306", "100 Lake St, Seattle", "") }
         rule.waitUntil(10_000) { vm.activeProject.value?.name == "Unit 306" }
         rule.waitForIdle()
         assertEquals("100 Lake St, Seattle", vm.activeProject.value?.address)
