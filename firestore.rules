@@ -153,6 +153,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(userId) && userId == request.auth.uid &&
         isValidUserProfile(incoming()) &&
+        incoming().uid == userId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         (incoming().role == 'Technician' || isAdmin());
@@ -173,6 +174,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(projectId) &&
         isValidLossProject(incoming()) &&
+        incoming().ownerId == request.auth.uid && // admins edit others' projects, never create them
         incoming().id == projectId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
@@ -207,6 +209,7 @@ service cloud.firestore {
         );
         allow create: if isVerifiedUser() && isValidId(projectId) && isValidId(readingId) &&
           isValidPsychrometricReading(incoming()) &&
+          incoming().ownerId == get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId &&
           incoming().id == readingId &&
           incoming().projectId == projectId &&
           incoming().createdAt == request.time &&
@@ -230,6 +233,7 @@ service cloud.firestore {
         );
         allow create: if isVerifiedUser() && isValidId(projectId) && isValidId(equipmentId) &&
           isValidDeployedEquipment(incoming()) &&
+          incoming().ownerId == get(/databases/$(database)/documents/projects/$(projectId)).data.ownerId &&
           incoming().id == equipmentId &&
           incoming().projectId == projectId &&
           incoming().createdAt == request.time &&
@@ -262,6 +266,7 @@ service cloud.firestore {
       allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(unitId) &&
         isValidFieldUnit(incoming()) &&
+        incoming().ownerId == request.auth.uid &&
         incoming().id == unitId &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
