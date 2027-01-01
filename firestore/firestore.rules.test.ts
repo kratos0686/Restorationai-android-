@@ -360,3 +360,55 @@ describe('field units', () => {
     await assertFails(setDoc(doc(db, 'field_units/spoof'), fieldUnit('alice', 'spoof')));
   });
 });
+
+describe('admin edits', () => {
+  // The record-shape checks used to require ownerId (or uid) == the signed-in user, which also
+  // blocked every admin override below. Admins keep the record's owner; they don't take it over.
+  test("an admin can update another user's project, including reopening a Closeout project", async () => {
+    await seed('projects/alice_closed', project('alice', 'alice_closed', { stage: 'Closeout' }));
+    for (const admin of [emailAdmin, docAdmin]) {
+      await assertSucceeds(
+        updateDoc(doc(admin().firestore(), 'projects/alice_p1'), { clientName: 'Renamed', updatedAt: serverTimestamp() })
+      );
+    }
+    await assertSucceeds(
+      updateDoc(doc(emailAdmin().firestore(), 'projects/alice_closed'), { stage: 'Monitor', updatedAt: serverTimestamp() })
+    );
+  });
+
+  test('an admin still cannot change who owns a project or when it was created', async () => {
+    const ref = doc(emailAdmin().firestore(), 'projects/alice_p1');
+    await assertFails(updateDoc(ref, { ownerId: 'boss', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(ref, { createdAt: serverTimestamp(), updatedAt: serverTimestamp() }));
+  });
+
+  test("an admin can change another user's role", async () => {
+    await assertSucceeds(
+      updateDoc(doc(docAdmin().firestore(), 'users/alice'), { role: 'CompanyAdmin', updatedAt: serverTimestamp() })
+    );
+  });
+
+  test("an admin can edit another user's equipment billing and field unit", async () => {
+    await assertSucceeds(
+      updateDoc(doc(emailAdmin().firestore(), 'projects/alice_p1/equipment/e1'), { dailyRate: 70, updatedAt: serverTimestamp() })
+    );
+    await assertSucceeds(
+      updateDoc(doc(emailAdmin().firestore(), 'field_units/alice_u1'), { vehicle: 'Van 9', status: 'StandDown', updatedAt: serverTimestamp() })
+    );
+  });
+
+  test('an admin can log a reading on a project they do not own', async () => {
+    await assertSucceeds(
+      setDoc(doc(docAdmin().firestore(), 'projects/alice_p1/readings/r_admin'), reading('alice', 'alice_p1', 'r_admin'))
+    );
+  });
+
+  test('non-admins still cannot write records in other people\'s names', async () => {
+    await assertFails(updateDoc(doc(bob().firestore(), 'projects/alice_p1'), { clientName: 'X', updatedAt: serverTimestamp() }));
+    await assertFails(setDoc(doc(bob().firestore(), 'projects/bob_spoof'), project('alice', 'bob_spoof')));
+    await assertFails(updateDoc(doc(bob().firestore(), 'users/alice'), { role: 'CompanyAdmin', updatedAt: serverTimestamp() }));
+    await assertFails(
+      setDoc(doc(unverified('boss', ADMIN_EMAIL).firestore(), 'projects/x1'), project('alice', 'x1'))
+    );
+  });
+});
