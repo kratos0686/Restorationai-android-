@@ -21,8 +21,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private val projectDao = db.projectDao()
     private val readingDao = db.readingDao()
     private val roomDao = db.roomDao()
-    private val agentDao = db.agentDao()
-    private val eventDao = db.eventDao()
     private val jobDao = db.jobDetailDao()
     private val syncDao = db.syncDao()
     private val crewDao = db.crewDao()
@@ -30,9 +28,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private val outbox = Outbox(syncDao)
 
     val allProjects: Flow<List<ProjectEntity>> = projectDao.getAllProjectsFlow()
-    val allAgents: Flow<List<ServiceAgentEntity>> = agentDao.getAllAgentsFlow()
-    val recentAgentLogs: Flow<List<AgentLogEntity>> = agentDao.getRecentAgentLogsFlow()
-    val allEventLogs: Flow<List<EventLogEntity>> = eventDao.getAllEventLogsFlow()
 
     fun getReadingsForProject(projectId: Long): Flow<List<ReadingEntity>> =
         readingDao.getReadingsForProject(projectId)
@@ -74,12 +69,12 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     private fun moistureId(p: MoisturePointEntity) = SyncIds.moisture(roomKey(p.roomId), p.dateRecorded)
 
     /**
-     * Seeds realistic restoration jobs and system agents if empty.
+     * Adds demo jobs if the database is empty. Demo builds only.
      */
     suspend fun seedMockDatabaseIfEmpty() = withContext(Dispatchers.IO) {
         val existingProjects = projectDao.getAllProjectsFlow().first()
         if (existingProjects.isEmpty()) {
-            Log.d("Repository", "Seeding database with professional restoration jobs and agents...")
+            Log.d("Repository", "Seeding database with demo jobs...")
 
             // 1. Insert Projects
             val proj1Id = projectDao.insertProject(
@@ -243,84 +238,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
                     dateRecorded = System.currentTimeMillis() - 40000000
                 )
             )
-
-            // 4. Seed Monitoring Agents
-            agentDao.insertAgent(
-                ServiceAgentEntity(
-                    type = "Frontend Client",
-                    name = "Vite Bundle Web Agent Client",
-                    status = "Active",
-                    telemetryIntervalMs = 2500,
-                    warningThresholdMs = 280,
-                    cpuUsage = 2.4,
-                    ramUsageMb = 84.1,
-                    latencyMs = 120
-                )
-            )
-
-            agentDao.insertAgent(
-                ServiceAgentEntity(
-                    type = "API Server",
-                    name = "Express rest Route API Dispatcher",
-                    status = "Active",
-                    telemetryIntervalMs = 3000,
-                    warningThresholdMs = 350,
-                    cpuUsage = 4.8,
-                    ramUsageMb = 245.5,
-                    latencyMs = 85
-                )
-            )
-
-            agentDao.insertAgent(
-                ServiceAgentEntity(
-                    type = "Gemini",
-                    name = "Gemini Flash Inference Token Audit",
-                    status = "Active",
-                    telemetryIntervalMs = 5000,
-                    warningThresholdMs = 1500,
-                    cpuUsage = 15.2,
-                    ramUsageMb = 512.0,
-                    latencyMs = 450
-                )
-            )
-
-            agentDao.insertAgent(
-                ServiceAgentEntity(
-                    type = "IoT Telemetry",
-                    name = "Sensors Psychrometrics MQTT Feed",
-                    status = "Active",
-                    telemetryIntervalMs = 1500,
-                    warningThresholdMs = 200,
-                    cpuUsage = 1.1,
-                    ramUsageMb = 48.2,
-                    latencyMs = 42
-                )
-            )
-
-            agentDao.insertAgent(
-                ServiceAgentEntity(
-                    type = "EventBus",
-                    name = "Eventarc Broker Pub/Sub Bridge",
-                    status = "Active",
-                    telemetryIntervalMs = 4000,
-                    warningThresholdMs = 500,
-                    cpuUsage = 3.6,
-                    ramUsageMb = 128.4,
-                    latencyMs = 95
-                )
-            )
-
-            // Seed Some logs
-            agentDao.insertAgentLog(AgentLogEntity(agentType = "Frontend Client", message = "Client HMR websocket connection active.", isWarning = false))
-            agentDao.insertAgentLog(AgentLogEntity(agentType = "API Server", message = "Restoration controllers initialized and listening.", isWarning = false))
-            agentDao.insertAgentLog(AgentLogEntity(agentType = "Gemini", message = "Gemini 3.5 Flash quota limits verified. 15 RPM fully available.", isWarning = false))
-            agentDao.insertAgentLog(AgentLogEntity(agentType = "IoT Telemetry", message = "Smart probe gateway detected. Waiting for telemetry frames...", isWarning = false))
-            agentDao.insertAgentLog(AgentLogEntity(agentType = "EventBus", message = "Eventarc GCP Bridge bound successfully to #gcp-org-restoration.", isWarning = false))
-
-            // Seed Event logs
-            eventDao.insertEventLog(EventLogEntity(type = "SYSTEM", message = "Restoration-AI Core Operational Nodes initialized.", payload = "{\"nodes\":5}"))
-            eventDao.insertEventLog(EventLogEntity(type = "COMPLIANCE", message = "Compliance checking initialized corresponding to S500 Standard dry bounds.", payload = "{\"version\":\"S500-2021\"}"))
-            eventDao.insertEventLog(EventLogEntity(type = "BILLING", message = "Billing estimations routing engine standby.", payload = "{\"currency\":\"USD\"}"))
         }
     }
 
@@ -329,13 +246,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     // ==========================================
     suspend fun createProject(project: ProjectEntity): Long = withContext(Dispatchers.IO) {
         val id = projectDao.insertProject(project)
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "SYSTEM",
-                message = "New Project Intake Registered: ${project.name}",
-                payload = "{\"id\":$id,\"status\":\"Active\"}"
-            )
-        )
         id
     }
 
@@ -346,15 +256,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     }
 
     // Crew dispatch (company roster, not tied to one job)
-    val allCrews: Flow<List<CrewEntity>> = crewDao.getAll()
-
-    suspend fun addCrew(crew: CrewEntity): Long = withContext(Dispatchers.IO) { crewDao.insert(crew) }
-
-    suspend fun getCrew(id: Long): CrewEntity? = withContext(Dispatchers.IO) { crewDao.get(id) }
-
-    suspend fun updateCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.update(crew) }
-
-    suspend fun deleteCrew(crew: CrewEntity) = withContext(Dispatchers.IO) { crewDao.delete(crew) }
 
     // Company equipment fleet
     val allFleetUnits: Flow<List<FleetUnitEntity>> = fleetDao.getAll()
@@ -362,12 +263,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     val runningPlacements: Flow<List<Placement>> = fleetDao.getRunningPlacements()
 
     suspend fun getFleetUnit(id: Long): FleetUnitEntity? = withContext(Dispatchers.IO) { fleetDao.get(id) }
-
-    suspend fun addFleetUnit(unit: FleetUnitEntity): Long = withContext(Dispatchers.IO) { fleetDao.insert(unit) }
-
-    suspend fun updateFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.update(unit) }
-
-    suspend fun deleteFleetUnit(unit: FleetUnitEntity) = withContext(Dispatchers.IO) { fleetDao.delete(unit) }
 
     suspend fun addReading(reading: ReadingEntity): Long = db.withTransaction {
         val id = readingDao.insertReading(reading)
@@ -388,13 +283,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
             ),
             now = reading.dateRecorded
         )
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "EQ_UPDATE",
-                message = "Telemetry update: ${reading.type} recorded in ${reading.areaName} (${reading.temperatureF}°F, ${reading.relativeHumidity}% RH)",
-                payload = "{\"readingId\":$id,\"gpp\":${reading.gpp}}"
-            )
-        )
         id
     }
 
@@ -407,13 +295,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
     suspend fun addRoom(room: RoomEntity): Long = db.withTransaction {
         val id = roomDao.insertRoom(room)
         outbox.put(room.projectId, roomKey(id), "room", SyncIds.job(installId, room.projectId), roomPatch(room))
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "SYSTEM",
-                message = "New spatial arena mapped: ${room.name}",
-                payload = "{\"roomId\":$id}"
-            )
-        )
         id
     }
 
@@ -529,13 +410,6 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         val unitId = equipment.fleetUnitId
         if (unitId != null && fleetDao.countRunning(unitId) > 0) return@withTransaction -1L
         val id = jobDao.insertEquipment(equipment)
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "EQ_UPDATE",
-                message = "Equipment placed: ${equipment.label} ${equipment.type}",
-                payload = "{\"equipmentId\":$id,\"roomId\":${equipment.roomId}}"
-            )
-        )
         id
     }
 
@@ -592,209 +466,5 @@ class RestorationRepository(private val db: AppDatabase, private val installId: 
         val path = jobDao.getSignature(id)?.imagePath
         jobDao.deleteSignature(id)
         path?.let { java.io.File(it).delete() }
-    }
-
-    // ==========================================
-    // Service Agent / Telemetry Operations
-    // ==========================================
-    suspend fun toggleAgentStatus(type: String) = withContext(Dispatchers.IO) {
-        val agent = agentDao.getAgentByType(type) ?: return@withContext
-        val newStatus = if (agent.status == "Active") "Paused" else "Active"
-        val updatedAgent = agent.copy(
-            status = newStatus,
-            lastRunTimestamp = System.currentTimeMillis()
-        )
-        agentDao.insertAgent(updatedAgent)
-        agentDao.insertAgentLog(
-            AgentLogEntity(
-                agentType = type,
-                message = "Agent transition: State updated manually to $newStatus.",
-                isWarning = newStatus == "Paused"
-            )
-        )
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "SYSTEM",
-                message = "Service Agent status updated: $type is $newStatus",
-                payload = "{\"agent\":\"$type\",\"transition\":\"$newStatus\"}"
-            )
-        )
-    }
-
-    suspend fun updateAgentConfiguration(type: String, intervalMs: Long, thresholdMs: Long) = withContext(Dispatchers.IO) {
-        val agent = agentDao.getAgentByType(type) ?: return@withContext
-        val updatedAgent = agent.copy(
-            telemetryIntervalMs = intervalMs,
-            warningThresholdMs = thresholdMs
-        )
-        agentDao.insertAgent(updatedAgent)
-        agentDao.insertAgentLog(
-            AgentLogEntity(
-                agentType = type,
-                message = "Configuration modified. Internal loop adjusted to $intervalMs ms. Warning threshold set to $thresholdMs ms.",
-                isWarning = false
-            )
-        )
-    }
-
-    suspend fun provisionCustomMonitoringAgent(type: String, name: String, intervalMs: Long, thresholdMs: Long) = withContext(Dispatchers.IO) {
-        val agent = ServiceAgentEntity(
-            type = type,
-            name = name,
-            status = "Active",
-            telemetryIntervalMs = intervalMs,
-            warningThresholdMs = thresholdMs,
-            cpuUsage = 0.5,
-            ramUsageMb = 32.5,
-            latencyMs = 15
-        )
-        agentDao.insertAgent(agent)
-        agentDao.insertAgentLog(
-            AgentLogEntity(
-                agentType = type,
-                message = "Monitoring Broker SPARKED: Host system diagnostics active.",
-                isWarning = false
-            )
-        )
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "SYSTEM",
-                message = "Custom Monitoring Agent deployed: '$name' ($type)",
-                payload = "{\"type\":\"$type\",\"interval\":$intervalMs}"
-            )
-        )
-    }
-
-    suspend fun forceGlobalDiagnosticSweep() = withContext(Dispatchers.IO) {
-        val agents = agentDao.getAllAgentsFlow().first()
-        eventDao.insertEventLog(
-            EventLogEntity(
-                type = "SYSTEM",
-                message = "INITIATING FULL-SCALE OPERATIONAL SYSTEM DIAGNOSTIC SWEEP...",
-                payload = "{\"totalNodes\":${agents.size}}"
-            )
-        )
-
-        for (agent in agents) {
-            if (agent.status != "Active") continue
-
-            val r = Random.Default
-            val isCongested = r.nextFloat() > 0.85f
-            val newLatency = if (isCongested) {
-                agent.warningThresholdMs + r.nextLong(20, 100)
-            } else {
-                r.nextLong(15, agent.warningThresholdMs - 10)
-            }
-            val newCpu = if (isCongested) r.nextDouble(18.0, 45.0) else r.nextDouble(0.5, 12.0)
-            val newRamChange = r.nextDouble(-5.0, 15.0)
-            val updatedAgent = agent.copy(
-                cpuUsage = newCpu,
-                ramUsageMb = (agent.ramUsageMb + newRamChange).coerceAtLeast(16.0),
-                latencyMs = newLatency,
-                lastRunTimestamp = System.currentTimeMillis()
-            )
-            agentDao.insertAgent(agent) // Triggers update
-
-            if (isCongested) {
-                agentDao.insertAgentLog(
-                    AgentLogEntity(
-                        agentType = agent.type,
-                        message = "CONGESTION WARNING: latency ($newLatency ms) exceeds threshold limit (${agent.warningThresholdMs} ms). Queue size ascending.",
-                        isWarning = true
-                    )
-                )
-                eventDao.insertEventLog(
-                    EventLogEntity(
-                        type = "COMPLIANCE",
-                        message = "Congested telemetry response observed in operational node: ${agent.type}",
-                        payload = "{\"latency\":$newLatency,\"threshold\":${agent.warningThresholdMs}}"
-                    )
-                )
-            } else {
-                val debugLogs = listOf(
-                    "Heartbeat trace response: Code 200 OK. Queue state empty.",
-                    "Garbage collector released frame cycles.",
-                    "Diagnostic sweep check: All subsystems nominal.",
-                    "Active connections verified with REST Gateway."
-                )
-                agentDao.insertAgentLog(
-                    AgentLogEntity(
-                        agentType = agent.type,
-                        message = debugLogs[r.nextInt(debugLogs.size)],
-                        isWarning = false
-                    )
-                )
-            }
-        }
-    }
-
-    /**
-     * Simulation tick invoked continuously in ViewModel to give real-time heartbeat feeling.
-     */
-    suspend fun performSimulationTick() = withContext(Dispatchers.IO) {
-        val agents = agentDao.getAllAgentsFlow().first()
-        val randomAgent = agents.filter { it.status == "Active" }.randomOrNull() ?: return@withContext
-
-        val r = Random.Default
-        val isWarningState = r.nextFloat() > 0.93f
-        
-        val newCpu = if (isWarningState) r.nextDouble(25.0, 60.0) else r.nextDouble(0.8, 14.0)
-        val newLatency = if (isWarningState) {
-            randomAgent.warningThresholdMs + r.nextLong(5, 75)
-        } else {
-            r.nextLong(10, randomAgent.warningThresholdMs - 5)
-        }
-        val memoryDrift = r.nextDouble(-3.0, 7.0)
-
-        val updatedAgent = randomAgent.copy(
-            cpuUsage = newCpu,
-            latencyMs = newLatency,
-            ramUsageMb = (randomAgent.ramUsageMb + memoryDrift).coerceIn(10.0, 1024.0),
-            lastRunTimestamp = System.currentTimeMillis()
-        )
-        agentDao.insertAgent(updatedAgent)
-
-        if (isWarningState) {
-            val messages = listOf(
-                "Excessive processing load encountered during frame buffer serialization.",
-                "Inbound message overflow on active broker gateway queue.",
-                "Slight network jitter causing response spike ($newLatency ms). Checking routes.",
-                "Heavy token throughput auditing initiated."
-            )
-            val msg = messages.random()
-            agentDao.insertAgentLog(
-                AgentLogEntity(
-                    agentType = randomAgent.type,
-                    message = msg,
-                    isWarning = true
-                )
-            )
-            eventDao.insertEventLog(
-                EventLogEntity(
-                    type = "EQ_UPDATE",
-                    message = "[AGENT WARNING] ${randomAgent.type} performance spike: $msg",
-                    payload = "{\"latency\":$newLatency,\"cpu\":${String.format("%.2f", newCpu)}}"
-                )
-            )
-        } else {
-            val normalMessages = listOf(
-                "Grains balance calculations completed.",
-                "Active poll cycle resolved and acknowledged.",
-                "Diagnostic telemetry chunk uploaded. Session verified.",
-                "Refreshed layout node matrices successfully."
-            )
-            agentDao.insertAgentLog(
-                AgentLogEntity(
-                    agentType = randomAgent.type,
-                    message = normalMessages.random(),
-                    isWarning = false
-                )
-            )
-        }
-    }
-
-    suspend fun clearLogs() = withContext(Dispatchers.IO) {
-        agentDao.clearAgentLogs()
-        eventDao.clearEventLogs()
     }
 }

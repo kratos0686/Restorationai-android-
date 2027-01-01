@@ -34,15 +34,16 @@ export const DailyNarrativeInput = z.object({
 function narrativePrompt(i: z.infer<typeof DailyNarrativeInput>): string {
   switch (i.promptChoice) {
     case "narrative":
-      return `You are Restoration-AI, an expert water restoration specialist certified in IICRC S500 standards.
-Generate a highly professional daily narrative report for:
-Project: ${i.projectName}
-Location: ${i.address}
-Field Notes: ${i.notes}
-Psychrometric Atmosphere Logs:
-${i.readingsSummary}
+      // Keep in step with DailyNote.prompt in the Android app: an adjuster reads this, so only logged facts.
+      return `Write a daily note for a water damage mitigation job. An insurance adjuster will read it.
+Use only the facts below. Do not add equipment, work, containment, water category or class, causes, dates or conclusions that are not listed. If something is missing, leave it out. Do not give arrival or departure times.
+Keep it short: what was found, readings, equipment, and anything still to do that is listed.
 
-Provide a detailed chronological technical summary of dry goals, atmospheric moisture tracking, dehumidifier yield expectations, and equipment monitoring. Format with professional markdown.`;
+Job: ${i.projectName}
+Address: ${i.address}
+Field notes: ${i.notes}
+Logged on this job:
+${i.readingsSummary}`;
     case "compliance":
       return `You are Restoration-AI. Create an IICRC S500 Compliance Check & Risk Assessment report for:
 Project: ${i.projectName}

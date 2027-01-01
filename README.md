@@ -23,6 +23,10 @@ Debug builds start with demo jobs and simulated telemetry. Build with `-PdemoMod
 
 Release signing: set `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` (and optionally `KEY_ALIAS`, default `upload`) in the environment.
 
+## What the phone app is for
+
+Field work only, linked to the web app (`kratos0686/Restorationaiv2.-2`), which is the main product. Four tabs: **Jobs**, **Camera**, **Environment**, **Assistant**. Dispatch, the company equipment list, billing, analytics and admin belong in the web app, not here. The phone never states work or conditions nobody logged: with no AI available, the daily note lists the logged data and nothing else.
+
 ## Build the debug APK from the command line
 
 Needs a JDK 17+ and the Android SDK (installing Android Studio once gives you both).

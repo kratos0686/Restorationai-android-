@@ -128,9 +128,9 @@ fun RestorationJobsScreen(viewModel: AppViewModel) {
         if (shown.isEmpty()) {
             EmptyHint(
                 when (filter) {
-                    0 -> "No active jobs. Start one with New Intake."
+                    0 -> "No active jobs. Start one with the + button."
                     1 -> "No completed jobs yet."
-                    else -> "No jobs yet. Start one with New Intake."
+                    else -> "No jobs yet. Start one with the + button."
                 }
             )
         }
@@ -234,10 +234,12 @@ fun JobDetailsScreen(viewModel: AppViewModel, project: ProjectEntity, onBack: ()
                 JobSection.ROOMS -> RoomsSection(viewModel)
                 JobSection.TASKS -> TasksSection(viewModel, tasks)
                 JobSection.DATES -> DatesSection(viewModel, project, tasks)
-                JobSection.FORMS -> Column(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+                JobSection.FORMS -> Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     SignOffCard(viewModel)
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Box(modifier = Modifier.weight(1f)) { GeminiAIPortalScreen(viewModel) }
+                    DailyNoteCard(viewModel)
                 }
                 JobSection.NOTES -> NotesSection(viewModel, project, notes)
             }
@@ -1071,7 +1073,6 @@ private fun NotesSection(viewModel: AppViewModel, project: ProjectEntity, notes:
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 24.dp)
     ) {
-        item { FieldLogCard(viewModel) }
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = DarkSlateSurface),
@@ -1209,7 +1210,7 @@ private fun RoomFormDialog(
 }
 
 @Composable
-private fun RoomReadingDialog(
+internal fun RoomReadingDialog(
     onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
     onConfirm: (String, Double, Double) -> Unit
@@ -1254,7 +1255,7 @@ private fun RoomReadingDialog(
 }
 
 @Composable
-private fun MoisturePointDialog(
+internal fun MoisturePointDialog(
     onScanMeter: ((File, (MeterReading) -> Unit) -> Unit)? = null,
     title: String = "Moisture reading",
     initialMaterial: String,
@@ -1386,7 +1387,7 @@ fun PhotosContent(viewModel: AppViewModel, room: RoomEntity, photos: List<PhotoE
 }
 
 @Composable
-private fun PhotoThumb(photo: PhotoEntity, onClick: () -> Unit) {
+internal fun PhotoThumb(photo: PhotoEntity, onClick: () -> Unit) {
     Box(modifier = Modifier.size(88.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
         AsyncImage(
             model = File(photo.localPath),
@@ -1411,7 +1412,7 @@ private fun PhotoThumb(photo: PhotoEntity, onClick: () -> Unit) {
 }
 
 @Composable
-private fun PhotoViewerDialog(photo: PhotoEntity, onDismiss: () -> Unit, onDelete: () -> Unit) {
+internal fun PhotoViewerDialog(photo: PhotoEntity, onDismiss: () -> Unit, onDelete: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(modifier = Modifier.fillMaxSize().background(Color.Black).padding(12.dp)) {
