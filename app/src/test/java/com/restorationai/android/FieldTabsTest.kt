@@ -15,8 +15,11 @@ import com.restorationai.android.ui.AppViewModel
 import com.restorationai.android.ui.FieldTab
 import com.restorationai.android.ui.RestorationAppMainView
 import com.restorationai.android.ui.theme.RestorationAiTheme
+import com.restorationai.android.data.AppDatabase
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -30,6 +33,15 @@ import org.robolectric.annotation.GraphicsMode
 @Config(qualifiers = RobolectricDeviceQualifiers.Pixel8, sdk = [36])
 class FieldTabsTest {
     @get:Rule val rule = createComposeRule()
+
+    /** Robolectric starts a fresh app per test, but the app's database singleton would outlive it. */
+    @Before
+    @After
+    fun resetDatabase() {
+        val field = AppDatabase::class.java.getDeclaredField("INSTANCE").apply { isAccessible = true }
+        (field.get(null) as AppDatabase?)?.close()
+        field.set(null, null)
+    }
 
     private fun start(): AppViewModel {
         val vm = AppViewModel(ApplicationProvider.getApplicationContext<Application>())
