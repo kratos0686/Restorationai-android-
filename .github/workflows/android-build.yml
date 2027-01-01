@@ -21,6 +21,12 @@ jobs:
       # ubuntu-latest already ships the Android SDK (ANDROID_HOME); Gradle downloads any missing platform.
       - uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric downloads android-all jars from Maven Central, which rate-limits (HTTP 429) CI runners.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-${{ hashFiles('gradle/libs.versions.toml') }}
+
       - name: Unit tests and debug APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug -Proborazzi.test.record=true --stacktrace
 

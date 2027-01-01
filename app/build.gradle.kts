@@ -96,7 +96,18 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all {
+        // Maven Central returns HTTP 429 to CI runners; fetch Robolectric's android-all jars from Google's mirror.
+        it.systemProperty(
+          "robolectric.dependency.repo.url",
+          "https://maven-central.storage-download.googleapis.com/maven2",
+        )
+      }
+    }
+  }
 }
 
 // Some unused dependencies are commented out below instead of being removed.
