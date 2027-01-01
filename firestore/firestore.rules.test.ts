@@ -412,3 +412,28 @@ describe('admin edits', () => {
     );
   });
 });
+
+describe('admin creates stay tied to the right owner', () => {
+  test("an admin cannot create a profile whose uid doesn't match its path", async () => {
+    await assertFails(
+      setDoc(doc(emailAdmin().firestore(), 'users/boss'), {
+        uid: 'alice', displayName: 'Boss', companyId: 'comp_1', role: 'Technician',
+        createdAt: serverTimestamp(), updatedAt: serverTimestamp(),
+      })
+    );
+  });
+
+  test('an admin cannot create a project or field unit owned by someone else', async () => {
+    await assertFails(setDoc(doc(emailAdmin().firestore(), 'projects/for_alice'), project('alice', 'for_alice')));
+    await assertFails(setDoc(doc(docAdmin().firestore(), 'field_units/for_alice'), fieldUnit('alice', 'for_alice')));
+    await assertSucceeds(setDoc(doc(emailAdmin().firestore(), 'projects/boss_p1'), project('boss', 'boss_p1')));
+  });
+
+  test("admin readings and equipment must carry the project owner's id, not an unrelated user's", async () => {
+    const db = docAdmin().firestore();
+    await assertFails(setDoc(doc(db, 'projects/alice_p1/readings/r_bob'), reading('bob', 'alice_p1', 'r_bob')));
+    await assertFails(setDoc(doc(db, 'projects/alice_p1/readings/r_self'), reading('docadmin', 'alice_p1', 'r_self')));
+    await assertFails(setDoc(doc(db, 'projects/alice_p1/equipment/e_bob'), equipment('bob', 'alice_p1', 'e_bob')));
+    await assertSucceeds(setDoc(doc(db, 'projects/alice_p1/equipment/e_admin'), equipment('alice', 'alice_p1', 'e_admin')));
+  });
+});
