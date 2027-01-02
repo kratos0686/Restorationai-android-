@@ -204,9 +204,14 @@ class BackgroundSyncService {
   // ownerId == the parent project's ownerId on create, so an admin logging on someone else's project
   // must use that owner. Read at replay time, so items queued before this change sync too.
   private async projectOwnerId(projectId: string, fallback: string): Promise<string> {
-    const snap = await getDoc(doc(db, 'projects', projectId));
-    const owner = snap.exists() ? snap.data().ownerId : undefined;
-    return typeof owner === 'string' && owner.length > 0 ? owner : fallback;
+    // If the lookup itself fails, write with the fallback and let the rules decide, as before this helper.
+    try {
+      const snap = await getDoc(doc(db, 'projects', projectId));
+      const owner = snap.exists() ? snap.data().ownerId : undefined;
+      return typeof owner === 'string' && owner.length > 0 ? owner : fallback;
+    } catch {
+      return fallback;
+    }
   }
 
   private async replayItemToFirestore(item: SyncQueueItem): Promise<void> {
