@@ -1,4 +1,4 @@
-import { doc, serverTimestamp, setDoc } from 'firebase/firestore';
+import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { AssetSyncState, SyncQueueItem } from '../types';
 import { eventBus } from './EventBus';
@@ -200,6 +200,15 @@ class BackgroundSyncService {
     this.notify();
   }
 
+  // Readings and equipment carry their project's owner, not the writer: the Firestore rules require
+  // ownerId == the parent project's ownerId on create, so an admin logging on someone else's project
+  // must use that owner. Read at replay time, so items queued before this change sync too.
+  private async projectOwnerId(projectId: string, fallback: string): Promise<string> {
+    const snap = await getDoc(doc(db, 'projects', projectId));
+    const owner = snap.exists() ? snap.data().ownerId : undefined;
+    return typeof owner === 'string' && owner.length > 0 ? owner : fallback;
+  }
+
   private async replayItemToFirestore(item: SyncQueueItem): Promise<void> {
     const currentUser = auth.currentUser;
     // When running in demo mode without authenticated Firebase session, simulate immediate commit after brief telemetry sync
@@ -233,10 +242,11 @@ class BackgroundSyncService {
     } else if (item.entityType === 'reading') {
       const path = `projects/${item.projectId}/readings/${item.entityId}`;
       try {
+        const ownerId = await this.projectOwnerId(item.projectId, uid);
         await setDoc(doc(db, 'projects', item.projectId, 'readings', item.entityId), {
           id: String(item.entityId).slice(0, 128),
           projectId: String(item.projectId).slice(0, 128),
-          ownerId: uid,
+          ownerId,
           roomName: String(item.payload.roomName || 'Main Area').slice(0, 100),
           tempF: Number(item.payload.tempF ?? 72),
           rhPercent: Number(item.payload.rhPercent ?? 50),
@@ -250,10 +260,11 @@ class BackgroundSyncService {
     } else if (item.entityType === 'equipment') {
       const path = `projects/${item.projectId}/equipment/${item.entityId}`;
       try {
+        const ownerId = await this.projectOwnerId(item.projectId, uid);
         await setDoc(doc(db, 'projects', item.projectId, 'equipment', item.entityId), {
           id: String(item.entityId).slice(0, 128),
           projectId: String(item.projectId).slice(0, 128),
-          ownerId: uid,
+          ownerId,
           type: String(item.payload.type || 'LGR_DEHU'),
           serialNumber: String(item.payload.serialNumber || 'SN-100').slice(0, 64),
           roomName: String(item.payload.roomName || 'Main Area').slice(0, 100),
